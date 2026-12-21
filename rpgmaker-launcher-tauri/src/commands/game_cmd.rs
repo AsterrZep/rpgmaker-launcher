@@ -23,10 +23,9 @@ use crate::core::state::AppState;
 pub async fn get_games(
     state: tauri::State<'_, AppState>,
 ) -> Result<ScanResult, String> {
-    let games_dir = state.config.get_games_dir().await;
-    let result = state.game_detector.scan_games(&games_dir).await;
-
-    match result {
+    // Usar AppState::scan_games para enriquecer con favoritos,
+    // tiempo jugado y portada guardados en launcher-state.json.
+    match state.scan_games().await {
         Ok(games) => {
             let total = games.len();
             Ok(ScanResult { games, total })

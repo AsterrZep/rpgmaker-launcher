@@ -390,7 +390,6 @@ impl DecryptResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn create_test_key() -> String {
         // Clave de prueba: "0123456789abcdef" en hex
