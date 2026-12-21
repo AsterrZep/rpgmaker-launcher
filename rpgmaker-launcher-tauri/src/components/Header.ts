@@ -67,12 +67,12 @@ export class Header {
 
   public render(): HTMLElement {
     const header = document.createElement('header');
-    header.className = 'h-14 shrink-0 bg-surface border-b border-border flex items-center justify-between gap-3 px-6 select-none';
+    header.className = 'min-h-14 shrink-0 bg-surface border-b border-border flex flex-wrap items-center justify-between gap-2 px-4 py-2 select-none';
 
     const currentLang = getLang();
 
     header.innerHTML = `
-      <div class="flex items-center gap-3 shrink-0">
+      <div class="flex items-center gap-2 shrink-0">
         <span class="font-bold text-headline-md text-primary tracking-tight">RPG Maker Launcher</span>
         <div class="bg-primary/10 border border-primary/20 px-2 py-0.5 rounded text-primary text-label-sm font-semibold" id="app-version">
           v${this.version}
@@ -83,7 +83,7 @@ export class Header {
         </button>
       </div>
 
-      <div class="flex-1 max-w-md mx-2 min-w-[120px]">
+      <div class="flex-1 max-w-md mx-1 min-w-[140px]">
         <div class="relative flex items-center">
           <span class="material-symbols-outlined absolute left-3 text-text-faint text-[18px]">search</span>
           <input
@@ -95,7 +95,7 @@ export class Header {
         </div>
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
         ${this.toggle('toggle-webkit', this.webkit, t('toggleWebKit'), t('toggleWebKitTip'))}
         ${this.toggle('toggle-del-zip', this.autoDeleteZip, t('toggleDelZip'), t('toggleDelZipTip'))}
 

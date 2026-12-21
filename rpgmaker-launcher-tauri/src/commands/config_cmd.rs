@@ -112,6 +112,7 @@ impl Default for AppConfig {
                 games_dir: None,
             },
             sync: None,
+            ai: None,
         }
     }
 }

@@ -12,6 +12,7 @@ import { SyncModal } from './components/SyncModal';
 import { DecryptModal } from './components/DecryptModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TranslationModal } from './components/TranslationModal';
 import { toasts } from './components/Toasts';
 
 export class App {
@@ -478,6 +479,9 @@ export class App {
       case 'sync':
         this.handleOpenSync();
         break;
+      case 'translation':
+        this.handleOpenTranslation();
+        break;
       case 'decrypt':
         this.handleOpenDecrypt();
         break;
@@ -516,6 +520,15 @@ export class App {
 
   private handleOpenSync(): void {
     const modal = new SyncModal();
+    modal.open();
+  }
+
+  private handleOpenTranslation(): void {
+    if (!this.selectedGame) {
+      toasts.show('Selecciona un juego primero', 'warning');
+      return;
+    }
+    const modal = new TranslationModal(this.selectedGame);
     modal.open();
   }
 

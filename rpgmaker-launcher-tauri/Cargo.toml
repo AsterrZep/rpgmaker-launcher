@@ -76,8 +76,8 @@ tempfile = "3"
 
 [profile.release]
 codegen-units = 1
-lto = "fat"
-opt-level = "z"  # Optimize for minimal binary size
+lto = "thin"
+opt-level = 3  # Priorizar rendimiento (antes opt-level = "z" por tamaño)
 panic = "abort"
 strip = true  # Remove debug symbols
 

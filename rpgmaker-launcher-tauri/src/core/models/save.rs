@@ -24,6 +24,12 @@ pub struct SaveInfo {
     pub actors: Vec<ActorInfo>,
     pub size_bytes: u64,
     pub last_modified: Option<u64>,
+    /// Mapas completos para el editor (id -> valor)
+    pub items: serde_json::Value,
+    pub weapons: serde_json::Value,
+    pub armors: serde_json::Value,
+    pub variables: serde_json::Value,
+    pub switches: serde_json::Value,
 }
 
 /// Información de un actor
@@ -44,5 +50,7 @@ pub struct SaveFileInfo {
     pub size_bytes: u64,
     pub size_kb: f64,
     pub last_modified: Option<u64>,
+    pub mtime: u64,
+    pub mtime_str: String,
     pub format: SaveFormat,
 }

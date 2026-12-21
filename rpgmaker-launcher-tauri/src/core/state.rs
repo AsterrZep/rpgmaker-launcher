@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{oneshot, Mutex, RwLock};
 
 use super::config::ConfigManager;
 use super::error::AppResult;
@@ -27,6 +27,9 @@ pub struct AppState {
     pub games: Arc<RwLock<HashMap<String, GameInfo>>>,
     pub session: Arc<RwLock<ActiveSession>>,
     pub server: Arc<RwLock<Option<ActiveServer>>>,
+    /// Señal de apagado del servidor HTTP activo (debe mantenerse viva
+    /// mientras el servidor corre; si se suelta, el servidor se apaga).
+    pub server_stop: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     pub data_dir: PathBuf,
     pub games_dir: PathBuf,
     pub game_detector: Arc<GameDetector>,
@@ -55,10 +58,11 @@ impl AppState {
             games: Arc::new(RwLock::new(HashMap::new())),
             session: Arc::new(RwLock::new(ActiveSession::default())),
             server: Arc::new(RwLock::new(None)),
+            server_stop: Arc::new(Mutex::new(None)),
             data_dir,
             games_dir,
             game_detector: Arc::new(GameDetector::new()),
-            save_editor: Arc::new(SaveEditor::new(None)),
+            save_editor: Arc::new(SaveEditor::new(Some(ConfigManager::backups_dir()))),
             plugin_engine: Arc::new(PluginEngine::new()),
             process_manager: Arc::new(ProcessManager::new()),
             sync_service: Arc::new(SyncService::new(PathBuf::new(), false)),
@@ -74,9 +78,16 @@ impl AppState {
         // Usar GameDetector para la detección base (eliminando duplicación)
         let mut games = self.game_detector.scan_games(&games_dir).await?;
 
+        // Leer el archivo de estado UNA sola vez para todos los juegos
+        let state_root = self.read_state_root().await;
+
         // Enriquecer con estado guardado (favoritos, tiempo, etc.)
         for game in &mut games {
-            let state = self.load_game_state(&game.name).await;
+            let state = state_root
+                .get("games")
+                .and_then(|g| g.get(&game.name))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
             game.favorite = state.get("favorite").and_then(|v| v.as_bool()).unwrap_or(false);
             game.seconds = state.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0);
             game.last_played = state.get("last_played").and_then(|v| v.as_u64());
@@ -110,23 +121,22 @@ impl AppState {
         Ok(games)
     }
 
-    /// Carga el estado de un juego
-    async fn load_game_state(&self, game_name: &str) -> serde_json::Value {
+    /// Lee el estado completo desde disco (una sola lectura)
+    async fn read_state_root(&self) -> serde_json::Value {
         let state_file = self.data_dir.join("launcher-state.json");
         if !state_file.exists() {
-            return serde_json::Value::Null;
+            return serde_json::json!({"games": {}});
         }
+        match tokio::fs::read_to_string(&state_file).await {
+            Ok(content) => serde_json::from_str(&content)
+                .unwrap_or_else(|_| serde_json::json!({"games": {}})),
+            Err(_) => serde_json::json!({"games": {}}),
+        }
+    }
 
-        let content = match tokio::fs::read_to_string(&state_file).await {
-            Ok(c) => c,
-            Err(_) => return serde_json::Value::Null,
-        };
-
-        let state: serde_json::Value = match serde_json::from_str(&content) {
-            Ok(s) => s,
-            Err(_) => return serde_json::Value::Null,
-        };
-
+    /// Carga el estado de un juego
+    async fn load_game_state(&self, game_name: &str) -> serde_json::Value {
+        let state = self.read_state_root().await;
         state
             .get("games")
             .and_then(|games| games.get(game_name))
@@ -172,19 +182,20 @@ impl AppState {
     }
 
     /// Actualiza el tiempo de juego de un juego
-    pub async fn update_play_time(&self, game_name: &str, seconds: u64) -> AppResult<()> {
+    pub async fn update_play_time(&self, game_name: &str, seconds: u64) -> AppResult<u64> {
         let current_state = self.load_game_state(game_name).await;
         let current_seconds = current_state.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0);
-        
+        let total = current_seconds + seconds;
         let updates = serde_json::json!({
-            "seconds": current_seconds + seconds,
+            "seconds": total,
             "last_played": std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs()
         });
 
-        self.save_game_state(game_name, updates).await
+        self.save_game_state(game_name, updates).await?;
+        Ok(total)
     }
 
     /// Alterna el estado de favorito de un juego
@@ -229,6 +240,22 @@ impl AppState {
         let mut current = self.server.write().await;
         *current = server;
     }
+
+    /// Guarda la señal de apagado del servidor activo
+    pub async fn set_server_stop(&self, stop: Option<oneshot::Sender<()>>) {
+        let mut current = self.server_stop.lock().await;
+        *current = stop;
+    }
+
+    /// Envía la señal de apagado al servidor active, si existe
+    pub async fn stop_server(&self) {
+        let mut current = self.server_stop.lock().await;
+        if let Some(tx) = current.take() {
+            let _ = tx.send(());
+        }
+        let mut srv = self.server.write().await;
+        *srv = None;
+    }
 }
 
 impl Clone for AppState {
@@ -238,6 +265,7 @@ impl Clone for AppState {
             games: Arc::clone(&self.games),
             session: Arc::clone(&self.session),
             server: Arc::clone(&self.server),
+            server_stop: Arc::clone(&self.server_stop),
             data_dir: self.data_dir.clone(),
             games_dir: self.games_dir.clone(),
             game_detector: Arc::clone(&self.game_detector),

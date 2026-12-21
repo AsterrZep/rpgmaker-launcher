@@ -170,6 +170,13 @@ fn main() {
             // Comandos de reescaneo
             commands::rescan_games,
             commands::install_zips,
+            // Comandos de traducción
+            commands::get_translation,
+            commands::save_translation,
+            commands::clear_translation,
+            commands::export_translation,
+            commands::import_translation,
+            commands::auto_translate,
         ])
         .setup(move |app| {
             diag("Tauri setup iniciado");
@@ -185,8 +192,8 @@ fn main() {
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("RPG Maker Launcher")
-            .inner_size(1020.0, 660.0)
-            .min_inner_size(760.0, 520.0)
+            .inner_size(1280.0, 760.0)
+            .min_inner_size(1020.0, 600.0)
             .resizable(true)
             .center()
             .build();

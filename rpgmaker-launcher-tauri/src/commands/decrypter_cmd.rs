@@ -41,6 +41,10 @@ pub async fn decrypt_game_assets(
         return Err("El directorio del juego no existe".to_string());
     }
 
+    let output_dir = Decrypter::output_dir_for(&path)
+        .to_string_lossy()
+        .to_string();
+
     // Crear descifrador
     let decrypter = Decrypter::new(&encryption_key)
         .map_err(|e| format!("Error al crear descifrador: {}", e))?;
@@ -57,7 +61,7 @@ pub async fn decrypt_game_assets(
             success_count: success,
             failed_count: failed,
             total_files: success + failed,
-            output_dir: game_path,
+            output_dir,
             log: format!(
                 "Descifrados: {}, Errores: {}, Total: {}",
                 success,

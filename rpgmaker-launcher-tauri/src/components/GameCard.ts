@@ -61,11 +61,10 @@ export class GameCard {
 
     this.applySelectionClass(card);
 
-    // Cover image or initial placeholder (URL absoluta: el origen en Tauri
-    // es tauri://localhost, las rutas relativas no llegan al backend API)
-    const coverSrc = this.game.cover_url ? `${api.getBaseUrl()}${this.game.cover_url}` : null;
-    const coverHtml = coverSrc
-      ? `<img class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" src="${coverSrc}" alt="${this.game.name}" loading="lazy" decoding="async" draggable="false" />`
+    // Portada: se pide al backend por IPC y se muestra como blob local
+    const coverHtml = this.game.has_cover
+      ? `<img class="cover-img hidden w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" alt="${this.game.name}" loading="lazy" decoding="async" draggable="false" />
+         <div class="cover-placeholder w-full h-full flex items-center justify-center bg-surface-container-high text-primary font-black text-3xl select-none">${this.game.name.charAt(0).toUpperCase()}</div>`
       : `<div class="w-full h-full flex items-center justify-center bg-surface-container-high text-primary font-black text-3xl select-none">${this.game.name.charAt(0).toUpperCase()}</div>`;
 
     card.innerHTML = `
@@ -104,6 +103,23 @@ export class GameCard {
         </div>
       </div>
     `;
+
+    // Cargar portada de forma asíncrona (solo si existe)
+    if (this.game.has_cover) {
+      api.getCoverImage(this.game.name, this.game.path).then((res) => {
+        if (!res.found || !res.data || res.data.length === 0) return;
+        const bytes = new Uint8Array(res.data);
+        const blob = new Blob([bytes], { type: res.mime_type || 'image/png' });
+        const url = URL.createObjectURL(blob);
+        const img = card.querySelector('.cover-img') as HTMLImageElement | null;
+        const ph = card.querySelector('.cover-placeholder') as HTMLElement | null;
+        if (img) {
+          img.src = url;
+          img.classList.remove('hidden');
+          if (ph) ph.classList.add('hidden');
+        }
+      }).catch(() => {});
+    }
 
     // Click events
     card.addEventListener('click', () => {

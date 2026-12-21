@@ -249,7 +249,7 @@ export class SyncModal {
       toasts.show(`Ejecutando sincronización (${mode === 'push' ? 'enviar' : 'traer'})...`, 'info');
       // La carpeta viaja explícita: sin carreras con el guardado de config.
       const res = await api.executeSync(mode, this.folder);
-      const moved = (res.results || []).reduce((acc: number, r: any) => acc + (Number(r[1]) || 0), 0);
+      const moved = (res.results || []).reduce((acc: number, r: any) => acc + (Number(r.count) || 0), 0);
       if (moved > 0) {
         toasts.show(`${t('toastSyncDone')} (${moved} archivo(s))`, 'success');
       } else {

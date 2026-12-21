@@ -72,6 +72,13 @@ export class Sidebar {
           <span>${t('navSync')}</span>
         </a>
 
+        <a data-tab="translation" class="sidebar-item flex items-center gap-3 px-3 py-2 rounded-lg text-body-md transition-colors cursor-pointer ${
+          this.activeTab === 'translation' ? 'bg-accent-soft text-primary font-bold shadow-sm' : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
+        }">
+          <span class="material-symbols-outlined text-[18px]">translate</span>
+          <span>${t('navTranslation')}</span>
+        </a>
+
         <a data-tab="decrypt" class="sidebar-item flex items-center gap-3 px-3 py-2 rounded-lg text-body-md transition-colors cursor-pointer ${
           this.activeTab === 'decrypt' ? 'bg-accent-soft text-primary font-bold shadow-sm' : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
         }">

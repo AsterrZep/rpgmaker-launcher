@@ -174,7 +174,7 @@ impl SaveEditor {
         match format {
             SaveFormat::MvMz => {
                 let data = self.load_mv_mz_save(path)?;
-                Ok(self.parse_mv_mz_info(&data))
+                Ok(self.parse_mv_mz_info(&data, path))
             }
             SaveFormat::RubyMarshal => {
                 // Por ahora, devolver información básica
@@ -194,6 +194,11 @@ impl SaveEditor {
                         .ok()
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs()),
+                    items: serde_json::json!({}),
+                    weapons: serde_json::json!({}),
+                    armors: serde_json::json!({}),
+                    variables: serde_json::json!({}),
+                    switches: serde_json::json!({}),
                 })
             }
             SaveFormat::Unknown => Err(AppError::SaveParseError(
@@ -203,16 +208,17 @@ impl SaveEditor {
     }
 
     /// Parsea la información de un save MV/MZ
-    fn parse_mv_mz_info(&self, data: &serde_json::Value) -> SaveInfo {
+    fn parse_mv_mz_info(&self, data: &serde_json::Value, path: &Path) -> SaveInfo {
         let party = data.get("party").cloned().unwrap_or(serde_json::json!({}));
         let gold = party.get("_gold").and_then(|g| g.as_u64()).unwrap_or(0);
 
-        // Items
+        // Items (solo cantidades > 0)
         let items = party.get("_items").cloned().unwrap_or(serde_json::json!({}));
         let items_count = items
             .as_object()
             .map(|m| m.values().filter(|v| v.as_u64().unwrap_or(0) > 0).count())
             .unwrap_or(0);
+        let items_map = filter_positive_map(&items);
 
         // Weapons
         let weapons = party.get("_weapons").cloned().unwrap_or(serde_json::json!({}));
@@ -220,6 +226,7 @@ impl SaveEditor {
             .as_object()
             .map(|m| m.values().filter(|v| v.as_u64().unwrap_or(0) > 0).count())
             .unwrap_or(0);
+        let weapons_map = filter_positive_map(&weapons);
 
         // Armors
         let armors = party.get("_armors").cloned().unwrap_or(serde_json::json!({}));
@@ -227,28 +234,41 @@ impl SaveEditor {
             .as_object()
             .map(|m| m.values().filter(|v| v.as_u64().unwrap_or(0) > 0).count())
             .unwrap_or(0);
+        let armors_map = filter_positive_map(&armors);
 
-        // Variables
+        // Variables (id -> valor no nulo y distinto de 0)
         let variables = data
             .get("variables")
             .and_then(|v| v.get("_data"))
             .cloned()
             .unwrap_or(serde_json::json!([]));
-        let variables_count = variables
-            .as_array()
-            .map(|a| a.iter().filter(|v| !v.is_null() && *v != &serde_json::json!(0)).count())
-            .unwrap_or(0);
+        let mut variables_map = serde_json::Map::new();
+        let mut variables_count = 0usize;
+        if let Some(arr) = variables.as_array() {
+            for (idx, val) in arr.iter().enumerate() {
+                if !val.is_null() && *val != serde_json::json!(0) {
+                    variables_count += 1;
+                    variables_map.insert(idx.to_string(), val.clone());
+                }
+            }
+        }
 
-        // Switches
+        // Switches (solo los activos)
         let switches = data
             .get("switches")
             .and_then(|v| v.get("_data"))
             .cloned()
             .unwrap_or(serde_json::json!([]));
-        let switches_count = switches
-            .as_array()
-            .map(|a| a.iter().filter(|s| s.as_bool().unwrap_or(false)).count())
-            .unwrap_or(0);
+        let mut switches_map = serde_json::Map::new();
+        let mut switches_count = 0usize;
+        if let Some(arr) = switches.as_array() {
+            for (idx, val) in arr.iter().enumerate() {
+                if val.as_bool().unwrap_or(false) {
+                    switches_count += 1;
+                    switches_map.insert(idx.to_string(), serde_json::json!(true));
+                }
+            }
+        }
 
         // Actors
         let actors_raw = data
@@ -291,8 +311,17 @@ impl SaveEditor {
             variables_count,
             switches_count,
             actors,
-            size_bytes: 0, // Se establecerá externamente
-            last_modified: None,
+            size_bytes: fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            last_modified: fs::metadata(path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+            items: serde_json::Value::Object(items_map),
+            weapons: serde_json::Value::Object(weapons_map),
+            armors: serde_json::Value::Object(armors_map),
+            variables: serde_json::Value::Object(variables_map),
+            switches: serde_json::Value::Object(switches_map),
         }
     }
 
@@ -444,6 +473,15 @@ impl SaveEditor {
             if path.is_file() {
                 let metadata = fs::metadata(&path)?;
                 let format = Self::detect_format(&path);
+                let last_modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs());
+                let mtime = last_modified.unwrap_or(0);
+                let mtime_str = chrono::DateTime::from_timestamp(mtime as i64, 0)
+                    .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
 
                 saves.push(SaveFileInfo {
                     name: path
@@ -453,12 +491,10 @@ impl SaveEditor {
                         .to_string(),
                     path,
                     size_bytes: metadata.len(),
-                    size_kb: metadata.len() as f64 / 1024.0,
-                    last_modified: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs()),
+                    size_kb: (metadata.len() as f64 / 1024.0 * 10.0).round() / 10.0,
+                    last_modified,
+                    mtime,
+                    mtime_str,
                     format,
                 });
             }
@@ -469,6 +505,19 @@ impl SaveEditor {
 
         Ok(saves)
     }
+}
+
+/// Filtra un mapa id->cantidad dejando solo cantidades > 0
+fn filter_positive_map(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            if v.as_u64().unwrap_or(0) > 0 {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out
 }
 
 impl SavePort for SaveEditor {
@@ -575,5 +624,57 @@ mod tests {
         assert_eq!(info.gold, 12345);
         assert_eq!(info.items_count, 2);
         assert_eq!(info.actors.len(), 2);
+        // Mapas completos para el editor
+        assert_eq!(info.items["1"], 5);
+        assert_eq!(info.items["2"], 3);
+        assert_eq!(info.variables["1"], 100);
+        assert_eq!(info.switches["1"], true);
+    }
+
+    #[test]
+    fn test_update_save_roundtrip_with_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("game").join("save");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let path = save_dir.join("file1.rpgsave");
+
+        std::fs::write(&path, create_test_mv_save()).unwrap();
+
+        let backups = dir.path().join("backups");
+        let editor = SaveEditor::new(Some(backups.clone()));
+        let updates = serde_json::json!({
+            "gold": 999,
+            "items": {"3": 7},
+            "variables": {"2": 42},
+            "switches": {"2": true}
+        });
+        assert!(editor.update_save(&path, &updates).unwrap());
+
+        let reloaded = editor.load_mv_mz_save(&path).unwrap();
+        assert_eq!(reloaded["party"]["_gold"], 999);
+        assert_eq!(reloaded["party"]["_items"]["3"], 7);
+        assert_eq!(reloaded["variables"]["_data"][2], 42);
+        assert_eq!(reloaded["switches"]["_data"][2], true);
+
+        // Se creó una copia de seguridad automática
+        let backup_root = backups.join("game");
+        assert!(backup_root.is_dir());
+        let count = std::fs::read_dir(&backup_root).unwrap().count();
+        assert!(count >= 1);
+    }
+
+    #[test]
+    fn test_list_saves_mtime_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path();
+        let mut temp = std::fs::File::create(save_dir.join("file1.rpgsave")).unwrap();
+        temp.write_all(&create_test_mv_save()).unwrap();
+
+        let saves = SaveEditor::list_saves(save_dir).unwrap();
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].name, "file1.rpgsave");
+        assert!(saves[0].size_kb > 0.0);
+        assert!(saves[0].mtime > 0);
+        assert!(!saves[0].mtime_str.is_empty());
     }
 }

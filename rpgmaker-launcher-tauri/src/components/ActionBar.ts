@@ -31,13 +31,13 @@ export class ActionBar {
 
   public render(): HTMLElement {
     const bar = document.createElement('div');
-    bar.className = 'w-full shrink-0 bg-surface-container-highest/95 border-t border-border px-6 py-2.5 flex items-center justify-between select-none shadow-2xl';
+    bar.className = 'w-full shrink-0 bg-surface-container-highest/95 border-t border-border px-4 py-2 flex flex-wrap items-center justify-between gap-2 select-none shadow-2xl';
 
     const canPlay = this.selectedGame && !this.selectedGame.is_incomplete;
     const isWebGame = this.selectedGame && this.selectedGame.is_web;
 
     bar.innerHTML = `
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">
         <!-- Play Button -->
         <button
           id="btn-play"
@@ -131,7 +131,7 @@ export class ActionBar {
       </div>
 
       <!-- Right Group: Stop Server & Settings -->
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5 ml-auto">
         <button
           id="btn-stop-server"
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-label-md font-semibold transition ${

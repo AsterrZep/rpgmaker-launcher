@@ -161,12 +161,20 @@ impl Decrypter {
             return Ok((0, 0, Vec::new()));
         }
 
-        // Preparar pares de entrada/salida
+        // Directorio de salida separado: <nombre>_descifrado/
+        // No se tocan los archivos originales del juego.
+        let output_root = Self::output_dir_for(directory);
+        fs::create_dir_all(&output_root)?;
+
+        // Preparar pares de entrada/salida conservando la ruta relativa
         let files_to_decrypt: Vec<(PathBuf, PathBuf)> = encrypted_files
             .iter()
-            .map(|(input, _ext)| {
-                let output = self.get_output_path(input, directory);
-                (input.clone(), output)
+            .filter_map(|(input, _ext)| {
+                let rel = input.strip_prefix(directory).ok()?;
+                let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+                let out_name = Self::decrypted_file_name(input);
+                let output = output_root.join(rel_parent).join(out_name);
+                Some((input.clone(), output))
             })
             .collect();
 
@@ -191,15 +199,33 @@ impl Decrypter {
             }
         }
 
-        // Eliminar archivos cifrados originales
-        for (input, _) in &encrypted_files {
-            let output = self.get_output_path(input, directory);
-            if output.exists() && input != &output {
-                let _ = fs::remove_file(input);
-            }
-        }
-
         Ok((success, failed, decrypted_files))
+    }
+
+    /// Directorio de salida del descifrado para un juego
+    pub fn output_dir_for(directory: &Path) -> PathBuf {
+        let name = directory
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("juego");
+        let parent = directory.parent().unwrap_or_else(|| Path::new("."));
+        parent.join(format!("{}_descifrado", name))
+    }
+
+    /// Nombre del archivo descifrado (foo.rpgmvp -> foo.png)
+    fn decrypted_file_name(input: &Path) -> String {
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = input
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let new_ext = ENCRYPTED_EXTENSIONS
+            .iter()
+            .find(|&&(enc_ext, _)| ext == enc_ext)
+            .map(|&(_, dec_ext)| dec_ext)
+            .unwrap_or(&ext);
+        format!("{}.{}", stem, new_ext)
     }
 
     /// Escanea un directorio buscando archivos cifrados
@@ -262,20 +288,35 @@ impl Decrypter {
     /// # Returns
     /// Clave hexadecimal si se encuentra
     pub fn read_key_from_project(game_dir: &Path) -> AppResult<Option<String>> {
-        // Buscar rpg_project.json en varias ubicaciones posibles
-        let candidates = vec![
-            game_dir.join("www").join("rpg_project.json"),
-            game_dir.join("rpg_project.json"),
-        ];
+        // Buscar el archivo de proyecto (.rpgproject / rpg_project.json) hasta 3 niveles
+        let mut candidates = Vec::new();
+        fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+            if depth > 3 {
+                return;
+            }
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        collect(&path, depth + 1, out);
+                    } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        let lower = name.to_lowercase();
+                        if lower.ends_with(".rpgproject") || lower == "rpg_project.json" {
+                            out.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        collect(game_dir, 0, &mut candidates);
 
         for path in candidates {
-            if path.exists() {
-                let content = fs::read_to_string(&path)?;
-                let project: serde_json::Value = serde_json::from_str(&content)?;
-
-                if let Some(key) = project.get("encryptionKey").and_then(|k| k.as_str()) {
-                    if !key.is_empty() {
-                        return Ok(Some(key.to_string()));
+            if let Ok(content) = fs::read_to_string(&path) {
+                if let Ok(project) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(key) = project.get("encryptionKey").and_then(|k| k.as_str()) {
+                        if !key.is_empty() {
+                            return Ok(Some(key.to_string()));
+                        }
                     }
                 }
             }

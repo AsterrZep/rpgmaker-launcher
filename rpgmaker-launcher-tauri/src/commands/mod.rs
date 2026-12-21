@@ -15,6 +15,7 @@ pub mod event_cmd;
 pub mod plugins_cmd;
 pub mod tools_cmd;
 pub mod cover_cmd;
+pub mod translate_cmd;
 
 pub use decrypter_cmd::*;
 pub use save_cmd::*;
@@ -25,3 +26,4 @@ pub use event_cmd::*;
 pub use plugins_cmd::*;
 pub use tools_cmd::*;
 pub use cover_cmd::*;
+pub use translate_cmd::*;

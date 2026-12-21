@@ -12,14 +12,16 @@
 // - Gestión de saves vía HTTP
 // ============================================================
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use axum::{
+    body::Body,
     extract::{Path as AxumPath, State as AxumState},
-    http::StatusCode,
-    response::Html,
-    routing::{get, post},
+    http::{header::CONTENT_TYPE, StatusCode, Uri},
+    response::{Html, IntoResponse, Response},
+    routing::get,
     Router,
 };
 use tower_http::cors::{Any, CorsLayer};
@@ -28,6 +30,15 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 
 use crate::core::error::AppResult;
 
+// Scripts inyectados en los juegos (embebidos en el binario)
+const SAVE_BRIDGE_JS: &str = include_str!("injected/savebridge.js");
+const CHEATS_JS: &str = include_str!("injected/cheats.js");
+const REWIND_JS: &str = include_str!("injected/rewind.js");
+const GAMEPAD_JS: &str = include_str!("injected/gamepad.js");
+const BROWSERKEYS_JS: &str = include_str!("injected/browserkeys.js");
+
+const JS_MIME: &str = "text/javascript; charset=utf-8";
+
 /// Estado compartido del servidor (para handlers Axum)
 #[derive(Clone)]
 pub struct ServerState {
@@ -35,6 +46,8 @@ pub struct ServerState {
     pub port: u16,
     pub inject_scripts: Arc<RwLock<Vec<String>>>,
     pub config: Arc<RwLock<serde_json::Value>>,
+    /// Overlay de traducciones: ruta relativa (p.ej. "data/System.json") -> bytes
+    pub translation_overlay: Arc<RwLock<HashMap<String, Vec<u8>>>>,
 }
 
 /// Handle para controlar el servidor (enviar shutdown signal)
@@ -78,19 +91,46 @@ impl GameServer {
                 port,
                 inject_scripts: Arc::new(RwLock::new(Vec::new())),
                 config: Arc::new(RwLock::new(serde_json::json!({}))),
+                translation_overlay: Arc::new(RwLock::new(HashMap::new())),
             },
             shutdown_tx: None,
             handle_tx: None,
         }
     }
 
+    /// Configura el objeto `window.__RPG_CONFIG__` que verán los scripts inyectados
+    pub fn set_config(&mut self, config: serde_json::Value) {
+        if let Ok(mut guard) = self.state.config.try_write() {
+            *guard = config;
+        }
+    }
+
+    /// Registra los JSON parcheados con traducciones que se servirán
+    /// en lugar de los archivos originales del juego.
+    pub async fn set_translation_overlay(&mut self, overlay: HashMap<String, Vec<u8>>) {
+        let mut guard = self.state.translation_overlay.write().await;
+        *guard = overlay;
+    }
+
     /// Inicia el servidor y retorna el puerto real asignado.
     /// El servidor se ejecuta en un task de Tokio con graceful shutdown.
+    /// Devuelve la señal de apagado para que el llamador la conserve viva.
+    /// Si el sender se suelta, el servidor se apaga.
+    pub fn take_shutdown(&mut self) -> Option<oneshot::Sender<()>> {
+        self.shutdown_tx.take()
+    }
+
     pub async fn start(&mut self, game_name: &str) -> AppResult<u16> {
         let addr = SocketAddr::from(([127, 0, 0, 1], self.state.port));
 
-        // Crear listener
-        let listener = TcpListener::bind(addr).await?;
+        // Intentar el puerto estable; si está ocupado, usar un puerto libre.
+        let listener = match TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(_) => {
+                let fallback = SocketAddr::from(([127, 0, 0, 1], 0));
+                TcpListener::bind(fallback).await?
+            }
+        };
         let actual_port = listener.local_addr()?.port();
         self.state.port = actual_port;
 
@@ -140,19 +180,22 @@ impl GameServer {
             .route("/__config.js", get(Self::serve_config_js))
             .route("/__savebridge.js", get(Self::serve_savebridge))
             .route("/__presets.js", get(Self::serve_presets))
-            .route("/__rewind.js", get(Self::serve_static_js))
-            .route("/__cheats.js", get(Self::serve_static_js))
-            .route("/__gamepad.js", get(Self::serve_static_js))
-            .route("/__browserkeys.js", get(Self::serve_static_js))
-            // Save API
+            .route("/__rewind.js", get(Self::serve_rewind))
+            .route("/__cheats.js", get(Self::serve_cheats))
+            .route("/__gamepad.js", get(Self::serve_gamepad))
+            .route("/__browserkeys.js", get(Self::serve_browserkeys))
+            // Save API (Axum 0.7 usa :name)
             .route("/__save/__all", get(Self::handle_save_list))
-            .route("/__save/{name}", get(Self::handle_save_get))
-            .route("/__save/{name}", post(Self::handle_save_post))
-            .route("/__save/{name}", axum::routing::delete(Self::handle_save_delete))
+            .route(
+                "/__save/:name",
+                get(Self::handle_save_get)
+                    .post(Self::handle_save_post)
+                    .delete(Self::handle_save_delete),
+            )
             // Mods
-            .route("/__mods/{name}", get(Self::serve_mod))
-            // Fallback: index.html con inyección
-            .fallback(Self::serve_index_with_injection)
+            .route("/__mods/:name", get(Self::serve_mod))
+            // Fallback: archivos estáticos + index.html con inyección
+            .fallback(Self::serve_fallback)
             .layer(cors)
             .with_state(state)
     }
@@ -169,17 +212,24 @@ impl GameServer {
         ))
     }
 
-    async fn serve_savebridge(
-        AxumState(_state): AxumState<ServerState>,
-    ) -> Result<Vec<u8>, StatusCode> {
-        let bridge_path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.join("rpgmaker-savebridge.js")))
-            .unwrap_or_else(|| PathBuf::from("rpgmaker-savebridge.js"));
+    async fn serve_savebridge() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], SAVE_BRIDGE_JS)
+    }
 
-        tokio::fs::read(&bridge_path)
-            .await
-            .map_err(|_| StatusCode::NOT_FOUND)
+    async fn serve_rewind() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], REWIND_JS)
+    }
+
+    async fn serve_cheats() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], CHEATS_JS)
+    }
+
+    async fn serve_gamepad() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], GAMEPAD_JS)
+    }
+
+    async fn serve_browserkeys() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], BROWSERKEYS_JS)
     }
 
     async fn serve_presets(
@@ -200,19 +250,6 @@ impl GameServer {
             "window.__RPG_CHEATS_PRESETS__ = {};",
             serde_json::to_string(&presets).unwrap_or_else(|_| "null".to_string())
         ))
-    }
-
-    async fn serve_static_js(
-        AxumPath(path): AxumPath<String>,
-    ) -> Result<Vec<u8>, StatusCode> {
-        let script_path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.join(&path)))
-            .unwrap_or_else(|| PathBuf::from(&path));
-
-        tokio::fs::read(&script_path)
-            .await
-            .map_err(|_| StatusCode::NOT_FOUND)
     }
 
     async fn handle_save_list(
@@ -317,9 +354,51 @@ impl GameServer {
             .map_err(|_| StatusCode::NOT_FOUND)
     }
 
-    async fn serve_index_with_injection(
+    async fn serve_fallback(
         AxumState(state): AxumState<ServerState>,
-    ) -> Result<Html<String>, StatusCode> {
+        uri: Uri,
+    ) -> Result<Response, StatusCode> {
+        let req_path = uri.path().trim_start_matches('/');
+
+        // Servir archivos estáticos del juego (js, css, img, audio, data...)
+        if !req_path.is_empty() && req_path != "index.html" {
+            if req_path.contains("..") || req_path.contains('\\') {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let decoded = decode_percent(req_path);
+
+            // Traducciones: servir la versión parcheada si existe
+            {
+                let overlay = state.translation_overlay.read().await;
+                if let Some(data) = overlay.get(&decoded) {
+                    let mime = if decoded.to_ascii_lowercase().ends_with(".json") {
+                        "application/json; charset=utf-8"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    let resp = Response::builder()
+                        .header(CONTENT_TYPE, mime)
+                        .body(Body::from(data.clone()))
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    return Ok(resp);
+                }
+            }
+
+            let file_path = state.game_dir.join(&decoded);
+            if file_path.is_file() {
+                let data = tokio::fs::read(&file_path)
+                    .await
+                    .map_err(|_| StatusCode::NOT_FOUND)?;
+                let mime = mime_for_path(&file_path);
+                let resp = Response::builder()
+                    .header(CONTENT_TYPE, mime)
+                    .body(Body::from(data))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                return Ok(resp);
+            }
+            return Err(StatusCode::NOT_FOUND);
+        }
+
         let index_path = state.game_dir.join("index.html");
         if !index_path.exists() {
             return Err(StatusCode::NOT_FOUND);
@@ -374,7 +453,58 @@ impl GameServer {
             }
         }
 
-        Ok(Html(modified))
+        Ok(Html(modified).into_response())
+    }
+}
+
+/// Decodifica secuencias %XX de una ruta URL (mínimo necesario para assets)
+fn decode_percent(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(val) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Tipo MIME por extensión de archivo
+fn mime_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("ogg") => "audio/ogg",
+        Some("m4a") => "audio/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("wasm") => "application/wasm",
+        _ => "application/octet-stream",
     }
 }
 
@@ -404,10 +534,176 @@ mod tests {
         let port = server.start(&"test-game").await.unwrap();
         assert!(port > 0);
 
-        // Detener via shutdown signal
-        if let Some(_tx) = server.shutdown_tx.take() {
-            // El sender se consume al enviar
+        // Mantener viva la señal mientras el servidor corre
+        let stop = server.take_shutdown();
+        assert!(stop.is_some());
+        drop(stop);
+    }
+
+    #[tokio::test]
+    async fn test_serves_injected_scripts_and_static_assets() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path();
+        std::fs::write(
+            game_dir.join("index.html"),
+            "<html><head></head><body>Hola</body></html>",
+        )
+        .unwrap();
+        std::fs::create_dir_all(game_dir.join("js")).unwrap();
+        std::fs::write(game_dir.join("js").join("game.js"), "window.game=1;").unwrap();
+
+        let mut server = GameServer::new(game_dir.to_path_buf(), 0);
+        let port = server.start("test").await.unwrap();
+        let _stop = server.take_shutdown();
+        let base = format!("http://127.0.0.1:{}", port);
+        let client = reqwest::Client::new();
+
+        // index.html con scripts inyectados
+        let html = client.get(format!("{}/", base)).send().await.unwrap().text().await.unwrap();
+        assert!(html.contains("/__config.js"));
+        assert!(html.contains("/__savebridge.js"));
+        assert!(html.contains("/__cheats.js"));
+        assert!(html.contains("/__rewind.js"));
+        assert!(html.contains("/__gamepad.js"));
+        assert!(html.contains("/__browserkeys.js"));
+
+        // JS estático con MIME correcto
+        let resp = client
+            .get(format!("{}/js/game.js", base))
+            .send()
+            .await
+            .unwrap();
+        let ct = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(ct.starts_with("text/javascript"), "content-type inesperado: {}", ct);
+        assert_eq!(resp.text().await.unwrap(), "window.game=1;");
+
+        // Scripts inyectados servidos con 200
+        for script in [
+            "__config.js",
+            "__savebridge.js",
+            "__presets.js",
+            "__rewind.js",
+            "__cheats.js",
+            "__gamepad.js",
+            "__browserkeys.js",
+        ] {
+            let r = client
+                .get(format!("{}/{}", base, script))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200, "fallo sirviendo {}", script);
         }
-        // Server will stop when GameServer is dropped (shutdown_tx dropped)
+    }
+
+    #[tokio::test]
+    async fn test_save_api_post_get_delete() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path();
+        std::fs::write(game_dir.join("index.html"), "<html></html>").unwrap();
+
+        let mut server = GameServer::new(game_dir.to_path_buf(), 0);
+        let port = server.start("test").await.unwrap();
+        let _stop = server.take_shutdown();
+        let base = format!("http://127.0.0.1:{}", port);
+        let client = reqwest::Client::new();
+
+        // POST (nombre con espacio, como en MV: "RPG File1")
+        let post = client
+            .post(format!("{}/__save/RPG%20File1", base))
+            .body("{\"party\":{\"_gold\":50}}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post.status(), 204);
+
+        // GET
+        let got = client
+            .get(format!("{}/__save/RPG%20File1", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(got, "{\"party\":{\"_gold\":50}}");
+
+        // Lista __all
+        let all = client
+            .get(format!("{}/__save/__all", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(all.contains("RPG File1"));
+
+        // DELETE
+        let del = client
+            .delete(format!("{}/__save/RPG%20File1", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), 204);
+        let after = client
+            .get(format!("{}/__save/RPG%20File1", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn test_translation_overlay_serves_patched_json() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path();
+        std::fs::write(game_dir.join("index.html"), "<html></html>").unwrap();
+        std::fs::create_dir_all(game_dir.join("data")).unwrap();
+        let original = r#"{"gameTitle":"Original"}"#;
+        let patched = r#"{"gameTitle":"Traducido"}"#;
+        std::fs::write(game_dir.join("data/System.json"), original).unwrap();
+
+        let mut server = GameServer::new(game_dir.to_path_buf(), 0);
+        let mut overlay = HashMap::new();
+        overlay.insert("data/System.json".to_string(), patched.as_bytes().to_vec());
+        server.set_translation_overlay(overlay).await;
+
+        let port = server.start("test").await.unwrap();
+        let _stop = server.take_shutdown();
+        let base = format!("http://127.0.0.1:{}", port);
+        let client = reqwest::Client::new();
+
+        let body = client
+            .get(format!("{}/data/System.json", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, patched);
+
+        // El archivo en disco no se modificó
+        let disk = std::fs::read_to_string(game_dir.join("data/System.json")).unwrap();
+        assert_eq!(disk, original);
+
+        // Un archivo sin overlay se sirve normal
+        std::fs::write(game_dir.join("data/Other.json"), r#"{"x":1}"#).unwrap();
+        let other = client
+            .get(format!("{}/data/Other.json", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(other, r#"{"x":1}"#);
     }
 }

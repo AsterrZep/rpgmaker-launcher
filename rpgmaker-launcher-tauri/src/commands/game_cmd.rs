@@ -6,7 +6,7 @@
 // ============================================================
 
 use std::path::{Path, PathBuf};
-use tauri::command;
+use tauri::{command, Emitter, Manager};
 
 use crate::core::models::game::{DetectResult, GameInfo, ScanResult};
 use crate::core::ports::game_port::GamePort;
@@ -50,6 +50,7 @@ pub async fn launch_game(
     game_name: String,
     game_path: String,
     engine: String,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LaunchResult, String> {
     let path = PathBuf::from(&game_path);
@@ -58,21 +59,42 @@ pub async fn launch_game(
         return Err("El directorio del juego no existe".to_string());
     }
 
+    // Cerrar ventana de juego anterior si existe
+    if let Some(w) = app.get_webview_window("game") {
+        let _ = w.close();
+    }
+
     // Verificar si es un juego web
     let is_web = state.game_detector.is_web_engine(&engine);
 
     if is_web {
         // Detener servidor anterior si existe
-        let prev_server = state.get_server().await;
-        if let Some(prev) = prev_server {
-            log::info!("Deteniendo servidor anterior para '{}'", prev.game_name);
-            state.set_server(None).await;
-        }
+        state.stop_server().await;
 
         // Lanzar juego web con servidor HTTP Axum nativo
         let port = state.game_detector.stable_port(&game_name);
         
         let mut server = crate::services::game_server::GameServer::new(path.clone(), port);
+        // Pasar las teclas configuradas a los scripts inyectados
+        let cfg = state.config.get().await;
+        let teclas = serde_json::to_value(&cfg.teclas).unwrap_or_else(|_| serde_json::json!({}));
+        server.set_config(serde_json::json!({
+            "teclas": teclas,
+            "game": game_name,
+        }));
+
+        // Aplicar traducciones guardadas: overlay en memoria, sin tocar el juego
+        let translations_dir = state
+            .data_dir
+            .join(crate::engine::translator::TRANSLATIONS_DIR);
+        let tr_entries = crate::engine::translator::load_entries(&translations_dir, &game_name);
+        let overlay = tokio::task::spawn_blocking(move || {
+            crate::engine::translator::build_overlay(&path, &tr_entries)
+        })
+        .await
+        .unwrap_or_default();
+        server.set_translation_overlay(overlay).await;
+
         match server.start(&game_name).await {
             Ok(actual_port) => {
                 log::info!(
@@ -80,6 +102,9 @@ pub async fn launch_game(
                     game_name,
                     actual_port
                 );
+
+                // Conservar la señal de apagado mientras el servidor corre
+                state.set_server_stop(server.take_shutdown()).await;
                 
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -102,11 +127,42 @@ pub async fn launch_game(
                     running: true,
                 };
                 state.set_session(session).await;
+
+                // Abrir el juego en una ventana propia (WebKit)
+                let url: tauri::Url = format!("http://127.0.0.1:{}/", actual_port)
+                    .parse()
+                    .map_err(|e| format!("URL inválida: {}", e))?;
+                if let Err(e) = tauri::WebviewWindowBuilder::new(
+                    &app,
+                    "game",
+                    tauri::WebviewUrl::External(url),
+                )
+                .title(&game_name)
+                .inner_size(1024.0, 768.0)
+                .build()
+                {
+                    log::error!("No se pudo abrir ventana del juego: {}", e);
+                }
+
+                // Notificar al frontend
+                let _ = app.emit(
+                    "server_started",
+                    serde_json::json!({
+                        "game": game_name,
+                        "port": actual_port,
+                        "webkit": true
+                    }),
+                );
+                let _ = app.emit(
+                    "game_launched",
+                    serde_json::json!({"game": game_name, "engine": engine}),
+                );
                 
                 Ok(LaunchResult {
                     ok: true,
                     game: game_name,
                     engine: Some(engine),
+                    port: Some(actual_port),
                 })
             }
             Err(e) => {
@@ -115,6 +171,9 @@ pub async fn launch_game(
             }
         }
     } else {
+        // Detener cualquier servidor web previo
+        state.stop_server().await;
+
         // Lanzar juego nativo
         match state.process_manager.launch_native_game(&game_name, &path, &engine).await
         {
@@ -132,11 +191,17 @@ pub async fn launch_game(
                     running: true,
                 };
                 state.set_session(session).await;
+
+                let _ = app.emit(
+                    "game_launched",
+                    serde_json::json!({"game": game_name, "engine": engine}),
+                );
                 
                 Ok(LaunchResult {
                     ok: true,
                     game: game_name,
                     engine: Some(engine),
+                    port: None,
                 })
             }
             Err(e) => Err(format!("Error al lanzar juego: {}", e)),
@@ -150,12 +215,14 @@ pub async fn launch_game(
 /// Información del juego detenido
 #[command]
 pub async fn stop_game(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<StopResult, String> {
     // Obtener sesión actual
     let session = state.get_session().await;
 
     if !session.running {
+        state.stop_server().await;
         return Ok(StopResult {
             ok: true,
             game: None,
@@ -165,30 +232,50 @@ pub async fn stop_game(
     }
 
     // Actualizar tiempo de juego
+    let mut seconds_added = 0u64;
+    let mut total_seconds = 0u64;
     if let Some(ref game_name) = session.game_name {
         if let Some(start_time) = session.start_time {
-            let elapsed = std::time::SystemTime::now()
+            let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
-                .as_secs()
-                - start_time;
-
-            let _ = state.update_play_time(game_name, elapsed).await;
+                .as_secs();
+            let elapsed = now.saturating_sub(start_time);
+            seconds_added = elapsed;
+            total_seconds = state
+                .update_play_time(game_name, elapsed)
+                .await
+                .unwrap_or(elapsed);
         }
     }
 
-    // Limpiar servidor activo
-    state.set_server(None).await;
+    // Apagar servidor HTTP y cerrar ventana del juego
+    state.stop_server().await;
+    if let Some(w) = app.get_webview_window("game") {
+        let _ = w.close();
+    }
+
+    // Detener proceso nativo si existe
+    let _ = state.process_manager.stop_active_process().await;
 
     // Limpiar sesión
     let new_session = crate::core::models::session::ActiveSession::default();
     state.set_session(new_session).await;
 
+    let _ = app.emit(
+        "server_stopped",
+        serde_json::json!({
+            "game": session.game_name,
+            "seconds_added": seconds_added,
+            "total_seconds": total_seconds
+        }),
+    );
+
     Ok(StopResult {
         ok: true,
         game: session.game_name,
-        seconds_added: 0,
-        total_seconds: 0,
+        seconds_added,
+        total_seconds,
     })
 }
 
@@ -228,14 +315,30 @@ pub async fn toggle_favorite(
 pub async fn extract_zips(
     paths: Vec<String>,
     auto_delete: bool,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<ExtractResult, String> {
     let games_dir = state.config.get_games_dir().await;
     let mut extracted = Vec::new();
     let mut errors = Vec::new();
+    let total = paths.len();
 
-    for path_str in paths {
+    for (idx, path_str) in paths.into_iter().enumerate() {
         let path = PathBuf::from(&path_str);
+        let file_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&path_str)
+            .to_string();
+        let _ = app.emit(
+            "extraction_progress",
+            serde_json::json!({
+                "current": idx + 1,
+                "total": total,
+                "filename": file_label,
+                "game": path.file_stem().and_then(|n| n.to_str()).unwrap_or("")
+            }),
+        );
 
         if !path.exists() {
             errors.push(format!("No existe: {}", path_str));
@@ -342,6 +445,7 @@ pub struct LaunchResult {
     pub ok: bool,
     pub game: String,
     pub engine: Option<String>,
+    pub port: Option<u16>,
 }
 
 /// Resultado de detener un juego
@@ -396,6 +500,7 @@ pub struct InstallResult {
 #[command]
 pub async fn rescan_games(
     auto_delete: bool,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<RescanResult, String> {
     let games_dir = state.config.get_games_dir().await;
@@ -417,12 +522,23 @@ pub async fn rescan_games(
             .map(|e| e.path())
             .collect();
 
-        for zip_path in &zip_files {
+        let total_zips = zip_files.len();
+        for (idx, zip_path) in zip_files.iter().enumerate() {
             let game_name = zip_path
                 .file_stem()
                 .and_then(|n| n.to_str())
                 .unwrap_or("juego")
                 .to_string();
+
+            let _ = app.emit(
+                "extraction_progress",
+                serde_json::json!({
+                    "current": idx + 1,
+                    "total": total_zips,
+                    "filename": zip_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                    "game": game_name
+                }),
+            );
 
             let game_dir = games_dir.join(&game_name);
 
@@ -480,6 +596,7 @@ pub async fn rescan_games(
 pub async fn install_zips(
     paths: Vec<String>,
     auto_delete: bool,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<InstallResult, String> {
     let games_dir = state.config.get_games_dir().await;
@@ -530,13 +647,24 @@ pub async fn install_zips(
     }
 
     // Extraer ZIPs copiados directamente
-    for zip_path_str in &copied {
+    let total_copied = copied.len();
+    for (idx, zip_path_str) in copied.iter().enumerate() {
         let zip_path = PathBuf::from(zip_path_str);
         let game_name = zip_path
             .file_stem()
             .and_then(|n| n.to_str())
             .unwrap_or("juego")
             .to_string();
+
+        let _ = app.emit(
+            "extraction_progress",
+            serde_json::json!({
+                "current": idx + 1,
+                "total": total_copied,
+                "filename": zip_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                "game": game_name
+            }),
+        );
 
         let game_dir = games_dir.join(&game_name);
         if let Err(e) = std::fs::create_dir_all(&game_dir) {
@@ -578,10 +706,11 @@ pub async fn install_zips(
     })
 }
 
-/// Extrae un archivo ZIP de forma nativa usando la librería `zip`
+/// Extrae un archivo ZIP de forma nativa usando la librería `zip`.
+/// Copia por streaming para no cargar cada archivo entero en memoria.
 fn extract_zip_native(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
     use zip::ZipArchive;
-    use std::io::Read;
 
     let file = std::fs::File::open(zip_path)
         .map_err(|e| format!("No se pudo abrir el ZIP: {}", e))?;
@@ -603,15 +732,15 @@ fn extract_zip_native(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
                 let _ = std::fs::create_dir_all(parent);
             }
 
-            let mut out_file = std::fs::File::create(&out_path)
+            let out_file = std::fs::File::create(&out_path)
                 .map_err(|e| format!("Error creando {}: {}", out_path.display(), e))?;
+            let mut writer = BufWriter::new(out_file);
 
-            let mut buf = Vec::new();
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("Error leyendo {}: {}", entry.name(), e))?;
+            std::io::copy(&mut entry, &mut writer)
+                .map_err(|e| format!("Error extrayendo {}: {}", entry.name(), e))?;
 
-            std::io::Write::write_all(&mut out_file, &buf)
+            writer
+                .flush()
                 .map_err(|e| format!("Error escribiendo {}: {}", out_path.display(), e))?;
         }
     }

@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::command;
+use tauri::{command, Emitter};
 
 use crate::core::config::ConfigManager;
 use crate::core::state::AppState;
@@ -98,6 +98,7 @@ pub async fn get_sync_status(
 pub async fn execute_sync(
     mode: String,
     folder: Option<String>,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<SyncResult, String> {
     if mode != "push" && mode != "pull" {
@@ -122,7 +123,8 @@ pub async fn execute_sync(
         .map(|g| (g.name.clone(), g.path.join("save")))
         .collect();
 
-    let sync_results = state.sync_service.sync_all(&game_dirs, &mode)
+    let sync_service = crate::services::sync::SyncService::new(dest_path.clone(), false);
+    let sync_results = sync_service.sync_all(&game_dirs, &mode)
         .map_err(|e| e.to_string())?;
 
     let results: Vec<GameSyncResult> = sync_results
@@ -134,6 +136,13 @@ pub async fn execute_sync(
         .collect();
 
     log::info!("Sincronización completada: {} ({})", mode, results.len());
+
+    for r in &results {
+        let _ = app.emit(
+            "sync_complete",
+            serde_json::json!({"game": r.game, "direction": mode}),
+        );
+    }
     
     Ok(SyncResult {
         ok: true,

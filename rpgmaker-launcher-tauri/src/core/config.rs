@@ -35,6 +35,7 @@ fn default_config() -> AppConfig {
             games_dir: None,
         },
         sync: None,
+        ai: None,
     }
 }
 
@@ -72,6 +73,27 @@ pub struct SyncConfig {
     pub auto: bool,
 }
 
+/// Configuración de traducción automática (API compatible con OpenAI)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            base_url: crate::engine::ai_translate::DEFAULT_BASE_URL.to_string(),
+            api_key: String::new(),
+            model: crate::engine::ai_translate::DEFAULT_MODEL.to_string(),
+        }
+    }
+}
+
 /// Configuración principal de la aplicación
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +102,8 @@ pub struct AppConfig {
     pub general: GeneralConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
 }
 
 /// Gestor de configuración atómica
