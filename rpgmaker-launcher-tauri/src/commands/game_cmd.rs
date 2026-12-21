@@ -80,6 +80,7 @@ pub async fn launch_game(
         let teclas = serde_json::to_value(&cfg.teclas).unwrap_or_else(|_| serde_json::json!({}));
         server.set_config(serde_json::json!({
             "teclas": teclas,
+            "general": { "lang": cfg.general.lang.clone().unwrap_or_else(|| "es".to_string()) },
             "game": game_name,
         }));
 
