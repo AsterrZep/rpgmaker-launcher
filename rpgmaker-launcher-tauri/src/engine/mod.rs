@@ -17,3 +17,4 @@ pub mod plugins;
 pub mod translator;
 pub mod ai_translate;
 pub mod rtp;
+pub mod ruby_marshal;

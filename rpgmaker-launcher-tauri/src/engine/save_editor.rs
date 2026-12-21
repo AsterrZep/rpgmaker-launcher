@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::core::error::{AppError, AppResult};
 use crate::core::models::save::{ActorInfo, SaveFileInfo, SaveFormat, SaveInfo};
 use crate::core::ports::save_port::SavePort;
+use crate::engine::ruby_marshal::{self, Doc, Node, NodeId};
 
 /// Editor de partidas guardadas
 pub struct SaveEditor {
@@ -177,29 +178,18 @@ impl SaveEditor {
                 Ok(self.parse_mv_mz_info(&data, path))
             }
             SaveFormat::RubyMarshal => {
-                // Por ahora, devolver información básica
+                let raw = fs::read(path)?;
+                let doc = ruby_marshal::parse(&raw)
+                    .map_err(AppError::RubyMarshalError)?;
                 let metadata = fs::metadata(path)?;
-                Ok(SaveInfo {
-                    format: "Ruby Marshal".to_string(),
-                    gold: 0,
-                    items_count: 0,
-                    weapons_count: 0,
-                    armors_count: 0,
-                    variables_count: 0,
-                    switches_count: 0,
-                    actors: Vec::new(),
-                    size_bytes: metadata.len(),
-                    last_modified: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs()),
-                    items: serde_json::json!({}),
-                    weapons: serde_json::json!({}),
-                    armors: serde_json::json!({}),
-                    variables: serde_json::json!({}),
-                    switches: serde_json::json!({}),
-                })
+                let mut info = self.parse_ruby_info(&doc);
+                info.size_bytes = metadata.len();
+                info.last_modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs());
+                Ok(info)
             }
             SaveFormat::Unknown => Err(AppError::SaveParseError(
                 "Formato de save no reconocido".into(),
@@ -338,6 +328,10 @@ impl SaveEditor {
         path: &Path,
         updates: &serde_json::Value,
     ) -> AppResult<bool> {
+        if Self::detect_format(path) == SaveFormat::RubyMarshal {
+            return self.update_ruby_save(path, updates);
+        }
+
         let mut data = self.load_mv_mz_save(path)?;
 
         // Aplicar oro
@@ -424,6 +418,92 @@ impl SaveEditor {
         Ok(true)
     }
 
+    /// Resume un documento Ruby Marshal (XP/VX/VX Ace) en SaveInfo.
+    fn parse_ruby_info(&self, doc: &Doc) -> SaveInfo {
+        let party = doc.find_class("Game_Party");
+        let gold = party.and_then(|p| doc.get_ivar(p, "gold"))
+            .and_then(|v| doc.as_i64(v))
+            .unwrap_or(0)
+            .max(0) as u64;
+
+        let stacks = |field: &str| -> serde_json::Value {
+            party
+                .map(|p| ruby_stacks(doc, p, field))
+                .unwrap_or_else(|| serde_json::json!({}))
+        };
+        let items = stacks("items");
+        let weapons = stacks("weapons");
+        let armors = stacks("armors");
+
+        let mut variables_map = serde_json::Map::new();
+        let mut variables_count = 0usize;
+        if let Some((_, vals)) = get_node_ints(doc, "Game_Variables") {
+            for (idx, val) in vals.iter().enumerate().skip(1) {
+                if *val != 0 {
+                    variables_count += 1;
+                    variables_map.insert(idx.to_string(), serde_json::json!(val));
+                }
+            }
+        }
+
+        let mut switches_map = serde_json::Map::new();
+        let mut switches_count = 0usize;
+        if let Some((_, vals)) = get_node_ints(doc, "Game_Switches") {
+            for (idx, val) in vals.iter().enumerate().skip(1) {
+                if *val != 0 {
+                    switches_count += 1;
+                    switches_map.insert(idx.to_string(), serde_json::json!(true));
+                }
+            }
+        }
+
+        let actors = ruby_actors(doc);
+
+        SaveInfo {
+            format: "Ruby Marshal".to_string(),
+            gold,
+            items_count: items.as_object().map(|m| m.len()).unwrap_or(0),
+            weapons_count: weapons.as_object().map(|m| m.len()).unwrap_or(0),
+            armors_count: armors.as_object().map(|m| m.len()).unwrap_or(0),
+            variables_count,
+            switches_count,
+            actors,
+            size_bytes: 0,
+            last_modified: None,
+            items,
+            weapons,
+            armors,
+            variables: serde_json::Value::Object(variables_map),
+            switches: serde_json::Value::Object(switches_map),
+        }
+    }
+
+    /// Aplica cambios a un save Ruby Marshal y lo reescribe conservando el resto.
+    fn update_ruby_save(
+        &self,
+        path: &Path,
+        updates: &serde_json::Value,
+    ) -> AppResult<bool> {
+        let raw = fs::read(path)?;
+        let mut doc = ruby_marshal::parse(&raw).map_err(AppError::RubyMarshalError)?;
+        ruby_apply_updates(&mut doc, updates).map_err(AppError::RubyMarshalError)?;
+        let bytes = ruby_marshal::dump(&doc).map_err(AppError::RubyMarshalError)?;
+
+        if let Some(ref backups_dir) = self.backups_dir {
+            if path.exists() {
+                self.create_backup(path, backups_dir)?;
+            }
+        }
+
+        let tmp_path = path.with_extension("tmp");
+        {
+            let mut file = File::create(&tmp_path)?;
+            file.write_all(&bytes)?;
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(true)
+    }
+
     /// Crea una copia de seguridad de un save
     ///
     /// # Arguments
@@ -456,6 +536,38 @@ impl SaveEditor {
 
         log::info!("Backup creado: {:?}", backup_path);
         Ok(backup_path)
+    }
+
+    /// Carpeta de partidas de un juego: usa `save/` si existe; si no, la raíz
+    /// del juego (XP/VX/VX Ace guardan Save*.rxdata/rvdata/rvdata2 ahí).
+    pub fn saves_dir_for_game(game_dir: &Path) -> PathBuf {
+        let save_dir = game_dir.join("save");
+        if save_dir.is_dir() {
+            save_dir
+        } else {
+            game_dir.to_path_buf()
+        }
+    }
+
+    /// Lista las partidas de un juego (MV/MZ en `save/`, nativos en la raíz).
+    pub fn list_saves_for_game(game_dir: &Path) -> AppResult<Vec<SaveFileInfo>> {
+        let save_dir = game_dir.join("save");
+        if save_dir.is_dir() {
+            return Self::list_saves(&save_dir);
+        }
+        let mut saves = Self::list_saves(game_dir)?;
+        saves.retain(|s| s.format == SaveFormat::RubyMarshal);
+        Ok(saves)
+    }
+
+    /// Resuelve la ruta de un archivo de partida dentro del juego.
+    pub fn resolve_save_file(game_dir: &Path, save_name: &str) -> PathBuf {
+        let in_save = game_dir.join("save").join(save_name);
+        if in_save.exists() {
+            in_save
+        } else {
+            game_dir.join(save_name)
+        }
     }
 
     /// Obtiene la lista de saves en un directorio
@@ -505,6 +617,235 @@ impl SaveEditor {
 
         Ok(saves)
     }
+}
+
+// ============================================================
+//  Utilidades para partidas Ruby Marshal (XP/VX/VX Ace)
+// ============================================================
+
+/// Mapa id -> cantidad desde un Hash Ruby (p. ej. `@items` de Game_Party).
+fn ruby_stacks(doc: &Doc, party: NodeId, field: &str) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if let Some(hash_id) = doc.get_ivar(party, field) {
+        if let Node::Hash(pairs) = doc.node(hash_id) {
+            for (k, v) in pairs {
+                if let (Some(id), Some(count)) = (doc.as_i64(*k), doc.as_i64(*v)) {
+                    if id > 0 && count > 0 {
+                        map.insert(id.to_string(), serde_json::json!(count));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Valores enteros de `@data` en Game_Switches / Game_Variables.
+/// Admite Array (formato normal) y UserDef Table.
+fn get_node_ints(doc: &Doc, class: &str) -> Option<(NodeId, Vec<i64>)> {
+    let obj = doc.find_class(class)?;
+    let data = doc.get_ivar(obj, "data")?;
+    match doc.node(data) {
+        Node::Array(items) => {
+            let vals = items
+                .iter()
+                .map(|id| match doc.node(*id) {
+                    Node::Bool(b) => *b as i64,
+                    Node::Fixnum(v) => *v,
+                    _ => 0,
+                })
+                .collect();
+            Some((data, vals))
+        }
+        Node::UserDef { class: c, data: bytes, .. } if c == "Table" => {
+            ruby_marshal::decode_table(bytes).map(|vals| (data, vals))
+        }
+        _ => None,
+    }
+}
+
+/// Escribe los valores enteros/booleanos de una Array o una Table.
+fn set_node_ints(doc: &mut Doc, container: NodeId, values: Vec<i64>, is_bool: bool) -> bool {
+    enum Kind {
+        Array,
+        Table,
+        Other,
+    }
+    let kind = match doc.node(container) {
+        Node::Array(_) => Kind::Array,
+        Node::UserDef { class, .. } if class == "Table" => Kind::Table,
+        _ => Kind::Other,
+    };
+    match kind {
+        Kind::Array => {
+            let mut ids = Vec::with_capacity(values.len());
+            for v in values {
+                let node = if is_bool {
+                    Node::Bool(v != 0)
+                } else {
+                    Node::Fixnum(v)
+                };
+                ids.push(doc.add(node));
+            }
+            if let Node::Array(slot) = &mut doc.nodes[container] {
+                *slot = ids;
+            }
+            true
+        }
+        Kind::Table => {
+            let bytes = ruby_marshal::encode_table_1d(&values);
+            if let Node::UserDef { data, .. } = &mut doc.nodes[container] {
+                *data = bytes;
+            }
+            true
+        }
+        Kind::Other => false,
+    }
+}
+
+/// Lista de actores con nombre, nivel, HP y MP de un save Ruby Marshal.
+fn ruby_actors(doc: &Doc) -> Vec<ActorInfo> {
+    let mut out: Vec<ActorInfo> = Vec::new();
+    let push_actor = |actor_id: NodeId, fallback_id: u32, out: &mut Vec<ActorInfo>| {
+        if !matches!(doc.node(actor_id), Node::Object { .. }) {
+            return;
+        }
+        let id = doc
+            .get_ivar(actor_id, "actor_id")
+            .and_then(|v| doc.as_i64(v))
+            .map(|v| v as u32)
+            .unwrap_or(fallback_id);
+        if id == 0 || out.iter().any(|a| a.id == id) {
+            return;
+        }
+        let name = doc
+            .get_ivar(actor_id, "name")
+            .and_then(|v| doc.string_text(v))
+            .unwrap_or_default();
+        let int_ivar = |name: &str| -> u32 {
+            doc.get_ivar(actor_id, name)
+                .and_then(|v| doc.as_i64(v))
+                .unwrap_or(0)
+                .max(0) as u32
+        };
+        let mp = {
+            let mp = doc
+                .get_ivar(actor_id, "mp")
+                .and_then(|v| doc.as_i64(v));
+            match mp {
+                Some(v) => v.max(0) as u32,
+                None => int_ivar("sp"), // XP llama SP a los MP
+            }
+        };
+        out.push(ActorInfo {
+            id,
+            name,
+            level: int_ivar("level"),
+            hp: int_ivar("hp"),
+            mp,
+        });
+    };
+
+    if let Some(ga) = doc.find_class("Game_Actors") {
+        if let Some(data_id) = doc.get_ivar(ga, "data") {
+            if let Node::Array(items) = doc.node(data_id) {
+                for (idx, id) in items.iter().enumerate() {
+                    push_actor(*id, idx as u32, &mut out);
+                }
+            }
+        }
+    }
+    if let Some(party) = doc.find_class("Game_Party") {
+        if let Some(actors_id) = doc.get_ivar(party, "actors") {
+            if let Node::Array(items) = doc.node(actors_id) {
+                for id in items {
+                    push_actor(*id, 0, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Aplica los cambios del editor (oro, objetos, variables, switches) a un Doc.
+fn ruby_apply_updates(doc: &mut Doc, updates: &serde_json::Value) -> Result<(), String> {
+    // Oro
+    if let Some(gold) = updates.get("gold") {
+        let party = doc
+            .find_class("Game_Party")
+            .ok_or_else(|| "La partida no tiene Game_Party".to_string())?;
+        if let Some(g) = gold.as_i64() {
+            let node = doc.add(Node::Fixnum(g));
+            doc.set_ivar(party, "gold", node);
+        }
+    }
+
+    // Objetos, armas y armaduras (se reemplaza el Hash completo)
+    for field in ["items", "weapons", "armors"] {
+        if let Some(obj) = updates.get(field).and_then(|v| v.as_object()) {
+            let party = doc
+                .find_class("Game_Party")
+                .ok_or_else(|| "La partida no tiene Game_Party".to_string())?;
+            let mut pairs = Vec::new();
+            for (k, v) in obj {
+                let id: i64 = k
+                    .parse()
+                    .map_err(|_| format!("ID inválido en {}: {}", field, k))?;
+                let count = v.as_i64().unwrap_or(0);
+                if id > 0 && count > 0 {
+                    let kn = doc.add(Node::Fixnum(id));
+                    let vn = doc.add(Node::Fixnum(count));
+                    pairs.push((kn, vn));
+                }
+            }
+            let hash = doc.add(Node::Hash(pairs));
+            doc.set_ivar(party, field, hash);
+        }
+    }
+
+    // Variables
+    if let Some(vars) = updates.get("variables").and_then(|v| v.as_object()) {
+        let (container, mut values) = get_node_ints(doc, "Game_Variables")
+            .ok_or_else(|| "La partida no tiene variables".to_string())?;
+        for (k, v) in vars {
+            let idx: usize = k
+                .parse()
+                .map_err(|_| format!("Índice de variable inválido: {}", k))?;
+            let val = v
+                .as_i64()
+                .or_else(|| v.as_f64().map(|f| f as i64))
+                .or_else(|| v.as_bool().map(|b| b as i64))
+                .unwrap_or(0);
+            if values.len() <= idx {
+                values.resize(idx + 1, 0);
+            }
+            values[idx] = val;
+        }
+        if !set_node_ints(doc, container, values, false) {
+            return Err("No se pudo escribir el formato de variables".into());
+        }
+    }
+
+    // Switches
+    if let Some(switches) = updates.get("switches").and_then(|v| v.as_object()) {
+        let (container, mut values) = get_node_ints(doc, "Game_Switches")
+            .ok_or_else(|| "La partida no tiene switches".to_string())?;
+        for (k, v) in switches {
+            let idx: usize = k
+                .parse()
+                .map_err(|_| format!("Índice de switch inválido: {}", k))?;
+            let on = v.as_bool().unwrap_or_else(|| v.as_i64().unwrap_or(0) != 0);
+            if values.len() <= idx {
+                values.resize(idx + 1, 0);
+            }
+            values[idx] = if on { 1 } else { 0 };
+        }
+        if !set_node_ints(doc, container, values, true) {
+            return Err("No se pudo escribir el formato de switches".into());
+        }
+    }
+
+    Ok(())
 }
 
 /// Filtra un mapa id->cantidad dejando solo cantidades > 0
@@ -676,5 +1017,161 @@ mod tests {
         assert!(saves[0].size_kb > 0.0);
         assert!(saves[0].mtime > 0);
         assert!(!saves[0].mtime_str.is_empty());
+    }
+
+    fn create_test_ruby_save() -> Vec<u8> {
+        let mut doc = ruby_marshal::Doc::new();
+        let frames = doc.add(Node::Fixnum(3600));
+        doc.roots.push(frames);
+
+        let k1 = doc.add(Node::Fixnum(1));
+        let v1 = doc.add(Node::Fixnum(2));
+        let items = doc.add(Node::Hash(vec![(k1, v1)]));
+        let weapons = doc.add(Node::Hash(vec![]));
+        let armors = doc.add(Node::Hash(vec![]));
+        let gold = doc.add(Node::Fixnum(500));
+        let party = doc.add(Node::Object {
+            class: "Game_Party".into(),
+            ivars: vec![
+                ("@gold".into(), gold),
+                ("@items".into(), items),
+                ("@weapons".into(), weapons),
+                ("@armors".into(), armors),
+            ],
+        });
+        doc.roots.push(party);
+
+        let f = doc.add(Node::Bool(false));
+        let t = doc.add(Node::Bool(true));
+        let sw_data = doc.add(Node::Array(vec![f, t, f]));
+        let switches = doc.add(Node::Object {
+            class: "Game_Switches".into(),
+            ivars: vec![("@data".into(), sw_data)],
+        });
+        doc.roots.push(switches);
+
+        let v0 = doc.add(Node::Fixnum(0));
+        let v42 = doc.add(Node::Fixnum(42));
+        let var_data = doc.add(Node::Array(vec![v0, v42, v0]));
+        let variables = doc.add(Node::Object {
+            class: "Game_Variables".into(),
+            ivars: vec![("@data".into(), var_data)],
+        });
+        doc.roots.push(variables);
+
+        let nil = doc.add(Node::Nil);
+        let hero_name = doc.add(Node::String {
+            bytes: b"Hero".to_vec(),
+            ivars: vec![],
+        });
+        let aid = doc.add(Node::Fixnum(1));
+        let lvl = doc.add(Node::Fixnum(5));
+        let hp = doc.add(Node::Fixnum(100));
+        let mp = doc.add(Node::Fixnum(20));
+        let actor = doc.add(Node::Object {
+            class: "Game_Actor".into(),
+            ivars: vec![
+                ("@actor_id".into(), aid),
+                ("@name".into(), hero_name),
+                ("@level".into(), lvl),
+                ("@hp".into(), hp),
+                ("@mp".into(), mp),
+            ],
+        });
+        let actors_data = doc.add(Node::Array(vec![nil, actor]));
+        let actors = doc.add(Node::Object {
+            class: "Game_Actors".into(),
+            ivars: vec![("@data".into(), actors_data)],
+        });
+        doc.roots.push(actors);
+
+        ruby_marshal::dump(&doc).unwrap()
+    }
+
+    #[test]
+    fn test_ruby_marshal_info_and_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Save01.rvdata2");
+        std::fs::write(&path, create_test_ruby_save()).unwrap();
+
+        let editor = SaveEditor::new(Some(dir.path().join("backups")));
+        let info = editor.get_save_info(&path).unwrap();
+        assert_eq!(info.format, "Ruby Marshal");
+        assert_eq!(info.gold, 500);
+        assert_eq!(info.items["1"], 2);
+        assert_eq!(info.variables["1"], 42);
+        assert_eq!(info.switches["1"], true);
+        assert_eq!(info.actors.len(), 1);
+        assert_eq!(info.actors[0].name, "Hero");
+        assert_eq!(info.actors[0].level, 5);
+        assert_eq!(info.actors[0].hp, 100);
+        assert_eq!(info.actors[0].mp, 20);
+
+        let updates = serde_json::json!({
+            "gold": 999,
+            "items": {"3": 7},
+            "variables": {"2": 77},
+            "switches": {"2": true}
+        });
+        assert!(editor.update_save(&path, &updates).unwrap());
+
+        let info2 = editor.get_save_info(&path).unwrap();
+        assert_eq!(info2.gold, 999);
+        assert_eq!(info2.items["3"], 7);
+        assert!(info2.items.get("1").is_none());
+        assert_eq!(info2.variables["1"], 42);
+        assert_eq!(info2.variables["2"], 77);
+        assert_eq!(info2.switches["1"], true);
+        assert_eq!(info2.switches["2"], true);
+        assert_eq!(info2.actors[0].name, "Hero");
+
+        // Se creó backup y se preservaron los demás flujos
+        assert!(dir.path().join("backups").is_dir());
+        let raw2 = std::fs::read(&path).unwrap();
+        let doc2 = ruby_marshal::parse(&raw2).unwrap();
+        assert_eq!(doc2.as_i64(doc2.roots[0]), Some(3600));
+    }
+
+    #[test]
+    fn test_ruby_marshal_table_variables() {
+        let mut doc = ruby_marshal::Doc::new();
+        let table = doc.add(Node::UserDef {
+            class: "Table".into(),
+            data: ruby_marshal::encode_table_1d(&[0, 5, 0]),
+            ivars: vec![],
+        });
+        let vars = doc.add(Node::Object {
+            class: "Game_Variables".into(),
+            ivars: vec![("@data".into(), table)],
+        });
+        doc.roots.push(vars);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Save1.rxdata");
+        std::fs::write(&path, ruby_marshal::dump(&doc).unwrap()).unwrap();
+        let editor = SaveEditor::new(None);
+
+        let info = editor.get_save_info(&path).unwrap();
+        assert_eq!(info.variables["1"], 5);
+
+        let updates = serde_json::json!({"variables": {"1": 9, "2": 300}});
+        assert!(editor.update_save(&path, &updates).unwrap());
+        let info2 = editor.get_save_info(&path).unwrap();
+        assert_eq!(info2.variables["1"], 9);
+        assert_eq!(info2.variables["2"], 300);
+    }
+
+    #[test]
+    fn test_list_saves_for_native_game_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Save01.rxdata"), create_test_ruby_save()).unwrap();
+        std::fs::write(dir.path().join("Game.exe"), b"MZ").unwrap();
+        std::fs::create_dir_all(dir.path().join("Data")).unwrap();
+
+        let saves = SaveEditor::list_saves_for_game(dir.path()).unwrap();
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].name, "Save01.rxdata");
+        let resolved = SaveEditor::resolve_save_file(dir.path(), "Save01.rxdata");
+        assert_eq!(resolved, dir.path().join("Save01.rxdata"));
     }
 }

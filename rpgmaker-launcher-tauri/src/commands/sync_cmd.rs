@@ -10,6 +10,7 @@ use tauri::{command, Emitter};
 
 use crate::core::config::ConfigManager;
 use crate::core::state::AppState;
+use crate::services::sync::is_native_save_file;
 
 /// Estado de sincronización de un juego
 #[derive(serde::Serialize)]
@@ -57,7 +58,11 @@ pub async fn get_sync_status(
 
     for game in &games {
         let local_save_dir = game.path.join("save");
-        let local_count = count_saves(&local_save_dir);
+        let local_count = if local_save_dir.is_dir() {
+            count_saves(&local_save_dir)
+        } else {
+            count_native_saves(&game.path)
+        };
 
         let dest_save_dir = if !dest_folder.is_empty() {
             PathBuf::from(&dest_folder).join(&game.name).join("save")
@@ -118,14 +123,28 @@ pub async fn execute_sync(
     }
 
     let games = state.scan_games().await.map_err(|e| e.to_string())?;
-    let game_dirs: Vec<(String, PathBuf)> = games
-        .iter()
-        .map(|g| (g.name.clone(), g.path.join("save")))
-        .collect();
-
     let sync_service = crate::services::sync::SyncService::new(dest_path.clone(), false);
-    let sync_results = sync_service.sync_all(&game_dirs, &mode)
-        .map_err(|e| e.to_string())?;
+    let mut sync_results = Vec::new();
+
+    for game in &games {
+        let save_dir = game.path.join("save");
+        let result = if save_dir.is_dir() {
+            sync_service.sync_game(&game.name, &save_dir, &mode)
+        } else if matches!(game.engine.as_str(), "XP" | "VX" | "VXAce") {
+            sync_service.sync_game_with_filter(
+                &game.name,
+                &game.path,
+                &mode,
+                Some(is_native_save_file),
+            )
+        } else {
+            continue;
+        };
+        match result {
+            Ok(r) => sync_results.push(r),
+            Err(e) => log::error!("Error sincronizando {}: {}", game.name, e),
+        }
+    }
 
     let results: Vec<GameSyncResult> = sync_results
         .iter()
@@ -165,9 +184,19 @@ pub async fn backup_saves(
     game_path: String,
     _state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let saves_dir = PathBuf::from(&game_path).join("save");
-
-    if !saves_dir.exists() || count_saves(&saves_dir) == 0 {
+    let game_dir = PathBuf::from(&game_path);
+    let save_subdir = game_dir.join("save");
+    let (saves_dir, native_only) = if save_subdir.is_dir() {
+        (save_subdir, false)
+    } else {
+        (game_dir, true)
+    };
+    let has_saves = if native_only {
+        count_native_saves(&saves_dir) > 0
+    } else {
+        count_saves(&saves_dir) > 0
+    };
+    if !has_saves {
         return Err("No hay saves para respaldar".to_string());
     }
 
@@ -190,6 +219,9 @@ pub async fn backup_saves(
         let entry = entry.map_err(|e| e.to_string())?;
         let src = entry.path();
         if src.is_file() {
+            if native_only && !is_native_save_file(&src) {
+                continue;
+            }
             let dst = backup_path.join(src.file_name().unwrap_or_default());
             if let Err(e) = std::fs::copy(&src, &dst) {
                 log::error!("Error copiando {}: {}", src.display(), e);
@@ -200,6 +232,21 @@ pub async fn backup_saves(
     let path_str = backup_path.to_string_lossy().to_string();
     log::info!("Backup creado: {}", path_str);
     Ok(path_str)
+}
+
+/// Cuenta partidas nativas (Save*.rxdata/rvdata/rvdata2) en la raíz del juego.
+fn count_native_saves(dir: &PathBuf) -> i32 {
+    if !dir.exists() {
+        return -1;
+    }
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| is_native_save_file(&e.path()))
+                .count() as i32
+        })
+        .unwrap_or(0)
 }
 
 /// Cuenta el número de archivos de save en un directorio

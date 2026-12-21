@@ -342,12 +342,26 @@ impl GameDetector {
                 let cover = self.find_cover(&path, &root).await;
                 let has_cover = cover.is_some();
                 
-                // Verificar saves
+                // Verificar saves: MV/MZ en save/, nativos en la raíz del juego
                 let saves_dir = root.join("save");
-                let has_saves = saves_dir.exists() && 
-                    std::fs::read_dir(&saves_dir)
+                let has_web_saves = saves_dir.exists()
+                    && std::fs::read_dir(&saves_dir)
                         .map(|mut d| d.next().is_some())
                         .unwrap_or(false);
+                let has_native_saves = !has_web_saves
+                    && std::fs::read_dir(&root)
+                        .map(|entries| {
+                            entries.filter_map(|e| e.ok()).any(|e| {
+                                let name = e.file_name().to_string_lossy().to_lowercase();
+                                e.path().is_file()
+                                    && name.starts_with("save")
+                                    && (name.ends_with(".rxdata")
+                                        || name.ends_with(".rvdata")
+                                        || name.ends_with(".rvdata2"))
+                            })
+                        })
+                        .unwrap_or(false);
+                let has_saves = has_web_saves || has_native_saves;
 
                 games.push(GameInfo {
                     name,

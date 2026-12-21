@@ -10,8 +10,8 @@ use tauri::command;
 
 use crate::core::config::ConfigManager;
 use crate::core::models::save::{SaveFileInfo, SaveInfo};
-use crate::core::ports::save_port::SavePort;
 use crate::core::state::AppState;
+use crate::engine::save_editor::SaveEditor;
 
 /// Lista de saves de un juego
 #[derive(serde::Serialize)]
@@ -31,15 +31,14 @@ pub struct SavesList {
 #[command]
 pub async fn get_saves(
     game_path: String,
-    state: tauri::State<'_, AppState>,
+    _state: tauri::State<'_, AppState>,
 ) -> Result<SavesList, String> {
     let path = PathBuf::from(&game_path);
-    let saves_dir_for_count = path.join("save");
-    let saves_dir_for_list = saves_dir_for_count.clone();
+    let saves_dir_for_count = SaveEditor::saves_dir_for_game(&path);
+    let game_dir_for_list = path.clone();
 
-    let save_editor = state.save_editor.clone();
     let result = tokio::task::spawn_blocking(move || {
-        save_editor.list_saves(&saves_dir_for_list)
+        SaveEditor::list_saves_for_game(&game_dir_for_list)
     })
     .await
     .map_err(|_| "Error en el thread pool".to_string())?;
@@ -68,7 +67,7 @@ pub async fn get_save_content(
     save_name: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<SaveInfo, String> {
-    let path = PathBuf::from(&game_path).join("save").join(&save_name);
+    let path = SaveEditor::resolve_save_file(&PathBuf::from(&game_path), &save_name);
 
     if !path.exists() {
         return Err("El archivo de save no existe".to_string());
@@ -103,7 +102,7 @@ pub async fn update_save_content(
     updates: serde_json::Value,
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
-    let path = PathBuf::from(&game_path).join("save").join(&save_name);
+    let path = SaveEditor::resolve_save_file(&PathBuf::from(&game_path), &save_name);
 
     if !path.exists() {
         return Err("El archivo de save no existe".to_string());
@@ -140,7 +139,7 @@ pub async fn backup_save(
     save_name: String,
     _state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let path = PathBuf::from(&game_path).join("save").join(&save_name);
+    let path = SaveEditor::resolve_save_file(&PathBuf::from(&game_path), &save_name);
 
     if !path.exists() {
         return Err("El archivo de save no existe".to_string());
