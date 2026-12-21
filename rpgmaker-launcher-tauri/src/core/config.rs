@@ -33,6 +33,7 @@ fn default_config() -> AppConfig {
             auto_delete_zip: false,
             lang: None,
             games_dir: None,
+            rtp_dir: None,
         },
         sync: None,
         ai: None,
@@ -62,6 +63,8 @@ pub struct GeneralConfig {
     pub lang: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub games_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtp_dir: Option<String>,
 }
 
 /// Configuración de sincronización

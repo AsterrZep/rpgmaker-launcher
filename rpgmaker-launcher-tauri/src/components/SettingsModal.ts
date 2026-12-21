@@ -14,14 +14,17 @@ async function pickFolder(): Promise<string | null> {
 
 export class SettingsModal {
   private folder: string = '';
+  private rtpFolder: string = '';
   private modalEl: HTMLElement | null = null;
+
+  constructor(private onClose?: () => void) {}
 
   public async open(): Promise<void> {
     this.modalEl = document.createElement('div');
     this.modalEl.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 select-none';
 
     this.modalEl.innerHTML = `
-      <div class="relative w-full max-w-[560px] bg-surface-container border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col h-[340px] animate-in fade-in zoom-in-95 duration-200">
+      <div class="relative w-full max-w-[620px] bg-surface-container border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100vh-1.5rem)] animate-in fade-in zoom-in-95 duration-200">
         <!-- Header -->
         <div class="px-6 py-4 border-b border-border bg-surface-container-low shrink-0">
           <div class="flex justify-between items-center mb-2">
@@ -54,6 +57,25 @@ export class SettingsModal {
               <span class="material-symbols-outlined text-[16px]">folder_open</span>
             </button>
           </div>
+
+          <!-- RTP folder bar -->
+          <div class="flex items-center gap-2 mt-2 p-2 rounded-lg bg-surface border border-border">
+            <span class="text-[11px] font-bold text-text-faint uppercase shrink-0">${t('settingsRtpFolder')}</span>
+            <input
+              id="input-rtp-folder"
+              class="flex-1 min-w-0 bg-transparent border-none text-body-md text-primary font-mono focus:outline-none truncate"
+              placeholder="${t('settingsRtpPlaceholder')}"
+              type="text"
+            />
+            <button id="btn-pick-rtp" class="${isTauri ? 'flex' : 'hidden'} items-center gap-1 px-2.5 py-1 rounded bg-surface-container hover:bg-surface-container-high text-label-md font-semibold border border-border text-on-surface transition-colors shrink-0">
+              <span class="material-symbols-outlined text-[16px] text-primary">drive_folder_upload</span>
+              <span>${t('btnChangeFolder')}</span>
+            </button>
+            <button id="btn-open-rtp" class="p-1.5 rounded bg-surface-container hover:bg-surface-container-high text-text-muted hover:text-primary border border-border transition-colors disabled:opacity-40 disabled:pointer-events-none" title="${t('btnOpenFolder')}" disabled>
+              <span class="material-symbols-outlined text-[16px]">folder_open</span>
+            </button>
+          </div>
+          <p class="text-[10px] text-text-muted mt-1.5 leading-snug">${t('settingsRtpHint')}</p>
         </div>
 
         <!-- Footer Actions -->
@@ -82,6 +104,13 @@ export class SettingsModal {
       this.updateFolderUi();
     });
 
+    const rtpInput = this.modalEl.querySelector('#input-rtp-folder') as HTMLInputElement;
+    rtpInput?.addEventListener('change', () => {
+      this.rtpFolder = rtpInput.value.trim();
+      void this.persistRtpFolder();
+      this.updateFolderUi();
+    });
+
     // Selector nativo de carpetas (plugin dialog de Tauri)
     this.modalEl.querySelector('#btn-pick-folder')?.addEventListener('click', async () => {
       try {
@@ -105,15 +134,57 @@ export class SettingsModal {
       }
     });
 
+    // Selector de carpeta RTP
+    this.modalEl.querySelector('#btn-pick-rtp')?.addEventListener('click', async () => {
+      try {
+        const dir = await pickFolder();
+        if (!dir) return;
+        this.rtpFolder = dir;
+        if (rtpInput) rtpInput.value = dir;
+        await this.persistRtpFolder();
+        this.updateFolderUi();
+      } catch (err: any) {
+        toasts.show(`${t('settingsTitle')}: ${err.message}`, 'error');
+      }
+    });
+
+    this.modalEl.querySelector('#btn-open-rtp')?.addEventListener('click', async () => {
+      if (!this.rtpFolder) return;
+      try {
+        await api.openTarget(this.rtpFolder);
+      } catch (err: any) {
+        toasts.show(`${t('settingsTitle')}: ${err.message}`, 'error');
+      }
+    });
+
     await this.loadData();
     this.updateFolderUi();
   }
 
   private updateFolderUi(): void {
     if (!this.modalEl) return;
-    const hasFolder = Boolean(this.folder);
     const openBtn = this.modalEl.querySelector('#btn-open-folder') as HTMLButtonElement;
-    openBtn.disabled = !hasFolder;
+    if (openBtn) openBtn.disabled = !this.folder;
+    const openRtpBtn = this.modalEl.querySelector('#btn-open-rtp') as HTMLButtonElement;
+    if (openRtpBtn) openRtpBtn.disabled = !this.rtpFolder;
+  }
+
+  private async persistRtpFolder(): Promise<void> {
+    try {
+      const cfg = await api.getConfig();
+      if (this.rtpFolder) {
+        cfg.general = { ...cfg.general, rtp_dir: this.rtpFolder };
+      } else {
+        cfg.general = { ...cfg.general };
+        delete cfg.general.rtp_dir;
+      }
+      await api.updateConfig(cfg);
+      toasts.show(t('settingsRtpFolder'), 'info', 2000);
+      await this.loadData();
+      this.updateFolderUi();
+    } catch (err: any) {
+      toasts.show(`Error: ${err.message}`, 'error');
+    }
   }
 
   private async persistFolder(): Promise<void> {
@@ -137,6 +208,11 @@ export class SettingsModal {
       if (folderInput) {
         folderInput.value = this.folder;
       }
+      this.rtpFolder = (cfg.general?.rtp_dir || '').trim();
+      const rtpInput = this.modalEl?.querySelector('#input-rtp-folder') as HTMLInputElement;
+      if (rtpInput) {
+        rtpInput.value = this.rtpFolder;
+      }
       await this.renderPlaceholder();
     } catch (err: any) {
       toasts.show(`Error al cargar config: ${err.message}`, 'error');
@@ -155,5 +231,6 @@ export class SettingsModal {
   public close(): void {
     this.modalEl?.remove();
     this.modalEl = null;
+    this.onClose?.();
   }
 }

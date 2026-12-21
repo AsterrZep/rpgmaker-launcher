@@ -1,4 +1,4 @@
-import { api, Game } from './api';
+import { api, Game, RtpStatus } from './api';
 import { getLang, setLang, t } from './i18n';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -21,6 +21,7 @@ export class App {
   private searchQuery: string = '';
   private activeGame: string | null = null;
   private activePort: number | null = null;
+  private rtpNoticeSeq = 0;
   private cardMap = new Map<string, { card: GameCard; el: HTMLElement }>();
 
   private sidebar!: Sidebar;
@@ -106,6 +107,9 @@ export class App {
               </p>
             </div>
           </div>
+
+          <!-- Aviso de recursos RTP faltantes -->
+          <div id="rtp-notice" class="hidden shrink-0"></div>
 
           <!-- Drag and Drop Overlay Indicator (hidden by default) -->
           <div id="drag-drop-overlay" class="hidden fixed inset-0 z-50 bg-background/90 flex flex-col items-center justify-center border-4 border-dashed border-primary/70 pointer-events-none animate-in fade-in duration-200">
@@ -279,9 +283,97 @@ export class App {
       this.renderGrid();
       this.updateSubtitle();
       this.updateBars();
+      void this.updateRtpNotice();
     } catch (err: any) {
       toasts.show(`Error al cargar juegos: ${err.message}`, 'error');
     }
+  }
+
+  /** Muestra un aviso si al juego seleccionado le faltan recursos RTP. */
+  private async updateRtpNotice(): Promise<void> {
+    const el = this.appRoot.querySelector('#rtp-notice') as HTMLElement | null;
+    if (!el) return;
+    const game = this.selectedGame;
+    if (!game || !['XP', 'VX', 'VXAce', '2000-2003'].includes(game.engine)) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const seq = ++this.rtpNoticeSeq;
+    try {
+      const st = await api.checkRtp(game.path, game.engine);
+      if (seq !== this.rtpNoticeSeq) return; // la selección cambió mientras tanto
+      if (!st.required || st.found) {
+        el.classList.add('hidden');
+        el.innerHTML = '';
+        return;
+      }
+      el.innerHTML = `
+        <div class="flex items-start gap-2.5 p-3 mb-3 rounded-lg border border-status-warning/40 bg-status-warning/10">
+          <span class="material-symbols-outlined text-status-warning text-[20px] leading-none mt-0.5">warning</span>
+          <div class="flex-1 min-w-0">
+            <p class="text-[12px] font-bold text-on-surface" data-rtp-title></p>
+            <p class="text-[11px] text-text-muted leading-snug mt-0.5 break-all" data-rtp-body></p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btn-rtp-settings" class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-surface hover:bg-surface-container-high border border-border text-on-surface transition-colors">${t('settingsTitle')}</button>
+            <button id="btn-rtp-guide" class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-primary hover:bg-accent-hover text-on-primary transition-colors">${t('rtpGuideBtn')}</button>
+          </div>
+        </div>`;
+      const titleEl = el.querySelector('[data-rtp-title]') as HTMLElement | null;
+      const bodyEl = el.querySelector('[data-rtp-body]') as HTMLElement | null;
+      if (titleEl) titleEl.textContent = `${t('rtpMissingTitle')} · ${game.name}`;
+      if (bodyEl) bodyEl.textContent = t('rtpMissingBody', st.missing.join(', '), st.search_dir);
+      el.querySelector('#btn-rtp-guide')?.addEventListener('click', () => this.openRtpGuide(st));
+      el.querySelector('#btn-rtp-settings')?.addEventListener('click', () => this.handleOpenSettings());
+      el.classList.remove('hidden');
+    } catch (_) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+    }
+  }
+
+  /** Guía paso a paso para instalar los RTP. */
+  private openRtpGuide(st: RtpStatus): void {
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80';
+    overlay.innerHTML = `
+      <div class="relative w-full max-w-[560px] bg-surface-container border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100vh-1.5rem)]">
+        <div class="px-6 py-4 border-b border-border bg-surface-container-low flex justify-between items-center shrink-0">
+          <div class="flex items-center gap-2.5">
+            <span class="material-symbols-outlined text-primary text-[24px]">folder_managed</span>
+            <h2 class="font-bold text-headline-md text-text-primary">${t('rtpGuideTitle')}</h2>
+          </div>
+          <button class="btn-close w-8 h-8 rounded-lg flex items-center justify-center hover:bg-surface-container-highest text-text-muted hover:text-text-primary transition-colors">
+            <span class="material-symbols-outlined text-[20px]">close</span>
+          </button>
+        </div>
+        <div class="px-6 py-4 overflow-y-auto custom-scrollbar text-[12px] text-text-muted leading-relaxed flex flex-col gap-2.5">
+          <p>${t('rtpGuideDesc')}</p>
+          <p class="text-text-primary">${t('rtpGuideStep1')}</p>
+          <p class="text-text-primary">${t('rtpGuideStep2')}</p>
+          <p class="text-text-primary">${t('rtpGuideStep3')}</p>
+          <code class="block p-2 rounded bg-surface border border-border font-mono text-[11px] text-primary break-all" data-rtp-path></code>
+          <p class="text-text-primary">${t('rtpGuideStep4')}</p>
+          <p class="text-text-faint text-[11px]">${t('rtpGuideWine', '~/.wine/drive_c/Program Files (x86)/Common Files/Enterbrain/RGSS3/RTP')}</p>
+        </div>
+        <div class="px-6 py-3 border-t border-border bg-surface-container-low flex items-center justify-end gap-2 shrink-0">
+          <button id="btn-rtp-site" class="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-container-high text-primary border border-border text-label-md font-semibold transition-colors">${t('rtpGuideOpenSite')}</button>
+          <button id="btn-rtp-guide-close" class="px-4 py-1.5 rounded-lg bg-primary hover:bg-accent-hover text-on-primary text-label-md font-semibold transition-colors">${t('rtpGuideClose')}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const pathEl = overlay.querySelector('[data-rtp-path]') as HTMLElement | null;
+    if (pathEl) pathEl.textContent = st.search_dir;
+    const close = () => overlay.remove();
+    overlay.querySelector('.btn-close')?.addEventListener('click', close);
+    overlay.querySelector('#btn-rtp-guide-close')?.addEventListener('click', close);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+    overlay.querySelector('#btn-rtp-site')?.addEventListener('click', () => {
+      api.openTarget('https://www.rpgmakerweb.com/run-time-package').catch(() => {});
+    });
   }
 
   private updateSubtitle(): void {
@@ -373,6 +465,7 @@ export class App {
     }
     this.cardMap.get(g.name)?.card.setSelected(true);
     this.updateBars();
+    void this.updateRtpNotice();
   }
 
   private async launchGame(game: Game): Promise<void> {
@@ -543,7 +636,7 @@ export class App {
   }
 
   private handleOpenSettings(): void {
-    const modal = new SettingsModal();
+    const modal = new SettingsModal(() => void this.updateRtpNotice());
     modal.open();
   }
 }

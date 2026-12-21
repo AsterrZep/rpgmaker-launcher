@@ -106,6 +106,16 @@ export interface TranslationEntry {
   contexts: string[];
 }
 
+export interface RtpStatus {
+  required: boolean;
+  found: boolean;
+  names: string[];
+  missing: string[];
+  paths: string[];
+  search_dir: string;
+  rtp_dir: string | null;
+}
+
 export interface TranslationView {
   supported: boolean;
   entries: TranslationEntry[];
@@ -130,6 +140,7 @@ export interface AppConfig {
     auto_delete_zip: boolean;
     lang?: string;
     games_dir?: string;
+    rtp_dir?: string;
   };
   sync?: {
     folder?: string;
@@ -510,6 +521,14 @@ class ApiClient {
       return this.invokeTauri<{ ok: boolean; root: string; engine: string; engineLabel: string; isWeb: boolean; isIncomplete: boolean }>('detect_game_engine', { gamePath });
     }
     return { ok: false, root: gamePath, engine: '', engineLabel: '', isWeb: false, isIncomplete: false };
+  }
+
+  // RTP (paquetes de recursos de RPG Maker XP/VX/VX Ace)
+  public async checkRtp(gamePath: string, engine: string): Promise<RtpStatus> {
+    if (this.useTauri) {
+      return this.invokeTauri<RtpStatus>('check_rtp', { gamePath, engine });
+    }
+    return { required: false, found: true, names: [], missing: [], paths: [], search_dir: '', rtp_dir: null };
   }
 
   // Cover Images

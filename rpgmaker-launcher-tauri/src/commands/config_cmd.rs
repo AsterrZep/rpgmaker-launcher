@@ -110,6 +110,7 @@ impl Default for AppConfig {
                 auto_delete_zip: false,
                 lang: None,
                 games_dir: None,
+                rtp_dir: None,
             },
             sync: None,
             ai: None,

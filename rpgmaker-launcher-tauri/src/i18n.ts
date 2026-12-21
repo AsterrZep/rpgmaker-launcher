@@ -56,6 +56,23 @@ export const translations = {
     settingsDesc: "Elige la carpeta donde se guardarán los juegos y archivos .zip.",
     settingsGamesFolder: "Carpeta de juegos:",
     settingsDefaultFolder: "Por defecto: %s",
+    settingsRtpFolder: "Carpeta RTP:",
+    settingsRtpPlaceholder: "Opcional: carpeta con Standard, RPGVX o RPGVXAce",
+    settingsRtpHint: "Los RTP son recursos compartidos de XP/VX/VX Ace. También puedes copiarlos en la carpeta rtp del lanzador.",
+
+    // RTP notice & guide
+    rtpMissingTitle: "Faltan recursos RTP",
+    rtpMissingBody: "Este juego pide %s y no se encontró. Copia la carpeta del RTP en %s o elige su ubicación en Configuración.",
+    rtpGuideBtn: "Guía RTP",
+    rtpGuideTitle: "Cómo instalar los RTP",
+    rtpGuideDesc: "Los RTP son recursos compartidos de RPG Maker (gráficos y sonidos). Usa el de la versión del juego: Standard (XP), RPGVX (VX) o RPGVXAce (VX Ace).",
+    rtpGuideStep1: "1. Descarga el paquete RTP oficial de tu versión de RPG Maker.",
+    rtpGuideStep2: "2. Extrae el instalador con innoextract o ejecútalo con Wine.",
+    rtpGuideStep3: "3. Copia la carpeta que contiene Audio y Graphics, con el nombre Standard, RPGVX o RPGVXAce, dentro de:",
+    rtpGuideStep4: "4. También puedes indicar su carpeta en Configuración; el lanzador la usará al iniciar con mkxp-z.",
+    rtpGuideOpenSite: "Abrir página oficial",
+    rtpGuideClose: "Cerrar",
+    rtpGuideWine: "En Windows: %s",
 
     // Cards
     playedHours: "jugado",
@@ -189,6 +206,23 @@ export const translations = {
     settingsDesc: "Choose the folder where games and .zip files will be stored.",
     settingsGamesFolder: "Games folder:",
     settingsDefaultFolder: "Default: %s",
+    settingsRtpFolder: "RTP folder:",
+    settingsRtpPlaceholder: "Optional: folder with Standard, RPGVX or RPGVXAce",
+    settingsRtpHint: "RTPs are shared XP/VX/VX Ace resources. You can also copy them into the launcher's rtp folder.",
+
+    // RTP notice & guide
+    rtpMissingTitle: "Missing RTP resources",
+    rtpMissingBody: "This game requests %s and it was not found. Copy the RTP folder into %s or pick its location in Settings.",
+    rtpGuideBtn: "RTP Guide",
+    rtpGuideTitle: "How to install RTPs",
+    rtpGuideDesc: "RTPs are shared RPG Maker resources (graphics and sounds). Use the one for the game version: Standard (XP), RPGVX (VX) or RPGVXAce (VX Ace).",
+    rtpGuideStep1: "1. Download the official RTP package for your RPG Maker version.",
+    rtpGuideStep2: "2. Extract the installer with innoextract or run it with Wine.",
+    rtpGuideStep3: "3. Copy the folder that contains Audio and Graphics, named Standard, RPGVX or RPGVXAce, into:",
+    rtpGuideStep4: "4. You can also pick its folder in Settings; the launcher will use it when starting with mkxp-z.",
+    rtpGuideOpenSite: "Open official page",
+    rtpGuideClose: "Close",
+    rtpGuideWine: "On Windows: %s",
 
     // Cards
     playedHours: "played",

@@ -174,8 +174,32 @@ pub async fn launch_game(
         // Detener cualquier servidor web previo
         state.stop_server().await;
 
+        // Buscar RTP para mkxp-z (XP/VX/VX Ace) y preparar el wrapper si hace falta
+        let cfg = state.config.get().await;
+        let rtp_paths: Vec<String> = if matches!(engine.as_str(), "XP" | "VX" | "VXAce") {
+            let extra = cfg
+                .general
+                .rtp_dir
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            crate::engine::rtp::detect(&path, &engine, extra.as_deref(), &state.data_dir).paths
+        } else {
+            Vec::new()
+        };
+        let wrapper_root = state.data_dir.join("run");
+
         // Lanzar juego nativo
-        match state.process_manager.launch_native_game(&game_name, &path, &engine).await
+        match state
+            .process_manager
+            .launch_native_game_opts(
+                &game_name,
+                &path,
+                &engine,
+                &rtp_paths,
+                Some(&wrapper_root),
+            )
+            .await
         {
             Ok(()) => {
                 // Actualizar sesión activa

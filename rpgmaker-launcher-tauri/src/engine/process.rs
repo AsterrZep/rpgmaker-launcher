@@ -5,7 +5,7 @@
 // y limpieza de procesos huérfanos.
 // ============================================================
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,6 +67,20 @@ impl ProcessManager {
         game_dir: &PathBuf,
         engine: &str,
     ) -> AppResult<()> {
+        self.launch_native_game_opts(game_name, game_dir, engine, &[], None).await
+    }
+
+    /// Lanza un juego nativo con rutas RTP opcionales.
+    /// Si hay RTP y el juego no trae su propio `mkxp.json`, se crea un
+    /// wrapper temporal para que mkxp-z los cargue sin tocar el juego.
+    pub async fn launch_native_game_opts(
+        &self,
+        game_name: &str,
+        game_dir: &PathBuf,
+        engine: &str,
+        rtp_paths: &[String],
+        wrapper_root: Option<&Path>,
+    ) -> AppResult<()> {
         // Detener proceso activo anterior
         self.stop_active_process().await?;
 
@@ -87,6 +101,18 @@ impl ProcessManager {
                 let mut c = Command::new(mkxpz);
                 c.current_dir(game_dir);
                 c.env("SRCDIR", game_dir);
+                if !rtp_paths.is_empty() && !game_dir.join("mkxp.json").exists() {
+                    if let Some(root) = wrapper_root {
+                        if let Some(dir) = crate::engine::rtp::write_mkxp_wrapper(
+                            root,
+                            game_name,
+                            game_dir,
+                            rtp_paths,
+                        ) {
+                            c.current_dir(dir);
+                        }
+                    }
+                }
                 c
             }
             _ => return Err(AppError::UnsupportedEngine(engine.to_string())),

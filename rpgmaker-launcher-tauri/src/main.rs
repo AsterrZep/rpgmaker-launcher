@@ -167,6 +167,8 @@ fn main() {
             commands::check_update,
             // Comandos de portadas
             commands::get_cover_image,
+            // Comandos de RTP
+            commands::check_rtp,
             // Comandos de reescaneo
             commands::rescan_games,
             commands::install_zips,
