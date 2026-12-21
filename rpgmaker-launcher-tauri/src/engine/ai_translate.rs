@@ -251,4 +251,71 @@ mod tests {
         assert!(parse_ai_response("lo siento, no puedo").is_empty());
         assert!(parse_ai_response("{roto").is_empty());
     }
+
+    #[tokio::test]
+    async fn test_translate_batch_against_mock_api() {
+        use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Seen {
+            auth: Arc<Mutex<String>>,
+            model: Arc<Mutex<String>>,
+            user: Arc<Mutex<String>>,
+        }
+
+        async fn handler(
+            State(seen): State<Seen>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> Json<Value> {
+            *seen.auth.lock().unwrap() = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            *seen.model.lock().unwrap() = body["model"].as_str().unwrap_or("").to_string();
+            let user = body["messages"][1]["content"].as_str().unwrap_or("").to_string();
+            *seen.user.lock().unwrap() = user.clone();
+
+            let input: serde_json::Map<String, Value> = serde_json::from_str(&user).unwrap();
+            let mut out = serde_json::Map::new();
+            for (k, v) in input {
+                if let Some(s) = v.as_str() {
+                    out.insert(k, Value::String(format!("ES:{}", s)));
+                }
+            }
+            let content = serde_json::to_string(&out).unwrap();
+            Json(serde_json::json!({
+                "choices": [{"message": {"content": content}}]
+            }))
+        }
+
+        let seen = Seen {
+            auth: Arc::new(Mutex::new(String::new())),
+            model: Arc::new(Mutex::new(String::new())),
+            user: Arc::new(Mutex::new(String::new())),
+        };
+        let app = Router::new()
+            .route("/v1/chat/completions", post(handler))
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = build_client().unwrap();
+        let texts = vec!["Hello".to_string(), "World".to_string()];
+        let base = format!("http://127.0.0.1:{}/v1", port);
+        let res = translate_batch(&client, &base, "secret-key", "my-model", &texts, "es")
+            .await
+            .unwrap();
+
+        assert_eq!(res.get(&0).map(|s| s.as_str()), Some("ES:Hello"));
+        assert_eq!(res.get(&1).map(|s| s.as_str()), Some("ES:World"));
+        assert_eq!(*seen.auth.lock().unwrap(), "Bearer secret-key");
+        assert_eq!(*seen.model.lock().unwrap(), "my-model");
+        assert!(seen.user.lock().unwrap().contains("Hello"));
+    }
 }

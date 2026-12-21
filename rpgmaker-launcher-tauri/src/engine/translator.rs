@@ -969,6 +969,25 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_import_json_variants() {
+        let exported = r#"{"version":1,"game":"g","entries":{"Hello":"Hola","Empty":"  "}}"#;
+        let map = parse_import_json(exported).unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get("Hello").map(|s| s.as_str()), Some("Hola"));
+
+        let list = r#"{"entries":[{"original":"Yes","translation":"Sí"},{"original":"No","traduccion":""}]}"#;
+        let map = parse_import_json(list).unwrap();
+        assert_eq!(map.get("Yes").map(|s| s.as_str()), Some("Sí"));
+        assert!(!map.contains_key("No"));
+
+        let plain = r#"{"Potion":"Poción"}"#;
+        let map = parse_import_json(plain).unwrap();
+        assert_eq!(map.get("Potion").map(|s| s.as_str()), Some("Poción"));
+
+        assert!(parse_import_json("no es json").is_err());
+    }
+
+    #[test]
     fn test_view_unsupported_game() {
         let dir = tempdir().unwrap();
         let view = view_for(dir.path(), "g", dir.path());
