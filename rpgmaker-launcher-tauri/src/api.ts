@@ -149,6 +149,8 @@ class ApiClient {
   private useTauri: boolean = isTauri;
   /** Mapa nombre -> juego (para resolver la ruta real que pide el backend) */
   private gamesByName = new Map<string, Game>();
+  /** Caché de portadas (por ruta de juego) para evitar repetir IPC al re-renderizar */
+  private coverCache = new Map<string, Promise<{ found: boolean; data?: number[]; mime_type: string }>>();
 
   private rememberGames(games: Game[] | undefined): void {
     if (!games) return;
@@ -514,7 +516,19 @@ class ApiClient {
   public async getCoverImage(gameName: string, gamePath?: string): Promise<{ found: boolean; data?: number[]; mime_type: string }> {
     if (this.useTauri) {
       const path = gamePath || this.resolvePath(gameName);
-      return this.invokeTauri<{ found: boolean; data?: number[]; mime_type: string }>('get_cover_image', { gameName, gamePath: path });
+      const key = `${path}::${gameName}`;
+      let cached = this.coverCache.get(key);
+      if (!cached) {
+        cached = this.invokeTauri<{ found: boolean; data?: number[]; mime_type: string }>(
+          'get_cover_image',
+          { gameName, gamePath: path },
+        ).catch((err) => {
+          this.coverCache.delete(key);
+          throw err;
+        });
+        this.coverCache.set(key, cached);
+      }
+      return cached;
     }
     return { found: false, mime_type: '' };
   }
