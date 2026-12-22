@@ -41,14 +41,25 @@ pub fn chat_url(base_url: &str) -> String {
     }
 }
 
-fn system_prompt(target_lang: &str) -> String {
-    format!(
+fn system_prompt(target_lang: &str, glossary: &[(String, String)]) -> String {
+    let mut prompt = format!(
         "You are a professional video game localizer. Translate the RPG Maker game strings in the user's JSON object into {}. \
 Preserve every RPG Maker control code and placeholder exactly as written, for example \\N[1], \\C[2], \\V[3], \\n, %1, %2, {{0}}, <br>. \
 Preserve leading/trailing spaces and line breaks. Do not add explanations or notes. \
 Return ONLY a valid JSON object with the same keys as the input and the translated strings as values.",
         lang_name(target_lang)
-    )
+    );
+    if !glossary.is_empty() {
+        prompt.push_str("\nUse this glossary consistently for these terms (source => target):");
+        for (term, translation) in glossary.iter().take(200) {
+            let term: String = term.trim().chars().take(80).collect();
+            let translation: String = translation.trim().chars().take(80).collect();
+            if !term.is_empty() && !translation.is_empty() {
+                prompt.push_str(&format!("\n- {} => {}", term, translation));
+            }
+        }
+    }
+    prompt
 }
 
 /// Parser tolerante de la respuesta del modelo.
@@ -142,6 +153,7 @@ pub async fn translate_batch(
     model: &str,
     texts: &[String],
     target_lang: &str,
+    glossary: &[(String, String)],
 ) -> Result<HashMap<usize, String>, String> {
     if texts.is_empty() {
         return Ok(HashMap::new());
@@ -158,7 +170,7 @@ pub async fn translate_batch(
         "model": model,
         "temperature": 0.2,
         "messages": [
-            { "role": "system", "content": system_prompt(target_lang) },
+            { "role": "system", "content": system_prompt(target_lang, glossary) },
             { "role": "user", "content": user_content }
         ]
     });
@@ -247,6 +259,14 @@ mod tests {
     }
 
     #[test]
+    fn test_system_prompt_includes_glossary() {
+        let g = vec![("Guild".to_string(), "Gremio".to_string())];
+        let p = system_prompt("es", &g);
+        assert!(p.contains("Spanish"));
+        assert!(p.contains("Guild => Gremio"));
+    }
+
+    #[test]
     fn test_parse_invalid() {
         assert!(parse_ai_response("lo siento, no puedo").is_empty());
         assert!(parse_ai_response("{roto").is_empty());
@@ -308,9 +328,18 @@ mod tests {
         let client = build_client().unwrap();
         let texts = vec!["Hello".to_string(), "World".to_string()];
         let base = format!("http://127.0.0.1:{}/v1", port);
-        let res = translate_batch(&client, &base, "secret-key", "my-model", &texts, "es")
-            .await
-            .unwrap();
+        let glossary = vec![("Hello".to_string(), "Hola".to_string())];
+        let res = translate_batch(
+            &client,
+            &base,
+            "secret-key",
+            "my-model",
+            &texts,
+            "es",
+            &glossary,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(res.get(&0).map(|s| s.as_str()), Some("ES:Hello"));
         assert_eq!(res.get(&1).map(|s| s.as_str()), Some("ES:World"));

@@ -179,6 +179,8 @@ fn main() {
             commands::export_translation,
             commands::import_translation,
             commands::auto_translate,
+            commands::get_glossary,
+            commands::save_glossary,
         ])
         .setup(move |app| {
             diag("Tauri setup iniciado");

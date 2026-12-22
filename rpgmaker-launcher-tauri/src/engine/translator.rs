@@ -159,6 +159,72 @@ pub fn load_entries(translations_dir: &Path, game_name: &str) -> BTreeMap<String
     load_translation(translations_dir, game_name).entries
 }
 
+/// Archivo del glosario global (término original -> traducción preferida)
+pub const GLOSSARY_FILE: &str = "glossary.json";
+
+/// Carga el glosario global; vacío si no existe o está dañado.
+pub fn load_glossary(translations_dir: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(translations_dir.join(GLOSSARY_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Guarda el glosario global de forma atómica (filtra vacíos y recorta espacios).
+pub fn save_glossary(
+    translations_dir: &Path,
+    entries: &BTreeMap<String, String>,
+) -> Result<usize, String> {
+    std::fs::create_dir_all(translations_dir)
+        .map_err(|e| format!("No se pudo crear carpeta: {}", e))?;
+    let clean: BTreeMap<String, String> = entries
+        .iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    let path = translations_dir.join(GLOSSARY_FILE);
+    let tmp = path.with_extension("json.tmp");
+    let content = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, content).map_err(|e| format!("No se pudo escribir: {}", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("No se pudo guardar: {}", e))?;
+    Ok(clean.len())
+}
+
+/// Memoria de traducción: textos ya traducidos en otros juegos al mismo idioma.
+pub fn collect_memory(
+    translations_dir: &Path,
+    exclude_game: &str,
+    target_lang: &str,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(rd) = std::fs::read_dir(translations_dir) else {
+        return out;
+    };
+    let exclude = format!("{}.json", safe_game_file(exclude_game));
+    let lang = target_lang.trim().to_ascii_lowercase();
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == GLOSSARY_FILE || name == exclude || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(tf) = serde_json::from_str::<TranslationFile>(&text) else {
+            continue;
+        };
+        if tf.target_lang.trim().to_ascii_lowercase() != lang {
+            continue;
+        }
+        for (k, v) in tf.entries {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                out.entry(k).or_insert(v);
+            }
+        }
+    }
+    out
+}
+
 // ── Extracción ───────────────────────────────────────────
 
 fn push_occ(
@@ -923,6 +989,27 @@ mod tests {
         assert_eq!(list[4]["parameters"][0][0], "Sí");
         assert_eq!(list[4]["parameters"][0][1], "No");
         assert_eq!(list[5]["parameters"][1], "Sí");
+    }
+
+    #[test]
+    fn test_glossary_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = BTreeMap::new();
+        g.insert(" Guild ".to_string(), " Gremio ".to_string());
+        g.insert("Vacío".to_string(), "  ".to_string());
+        assert_eq!(save_glossary(dir.path(), &g).unwrap(), 1);
+        let loaded = load_glossary(dir.path());
+        assert_eq!(loaded.get("Guild").map(|s| s.as_str()), Some("Gremio"));
+        assert_eq!(loaded.len(), 1);
+
+        let mut tf = TranslationFile::default();
+        tf.target_lang = "es".to_string();
+        tf.entries.insert("Potion".to_string(), "Poción".to_string());
+        save_translation(dir.path(), "otro", &tf).unwrap();
+        let mem = collect_memory(dir.path(), "mio", "es");
+        assert_eq!(mem.get("Potion").map(|s| s.as_str()), Some("Poción"));
+        assert!(collect_memory(dir.path(), "mio", "en").is_empty());
+        assert!(collect_memory(dir.path(), "otro", "es").is_empty());
     }
 
     #[test]

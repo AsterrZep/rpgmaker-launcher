@@ -126,6 +126,19 @@ export class TranslationModal {
           </div>
         </details>
 
+        <!-- Glosario -->
+        <details id="tr-glossary-details" class="px-5 py-2 border-b border-border bg-surface shrink-0 text-body-md">
+          <summary class="cursor-pointer text-label-md font-semibold text-text-muted hover:text-on-surface">${t('translationGlossary')}</summary>
+          <div class="mt-2 flex flex-col gap-2 pb-1">
+            <p class="text-[11px] text-text-muted">${t('translationGlossaryHint')}</p>
+            <textarea id="tr-glossary" rows="3" placeholder="Guild = Gremio"
+              class="w-full bg-surface-container border border-border rounded-lg px-2.5 py-1.5 text-body-md text-on-surface focus:outline-none focus:border-primary resize-y"></textarea>
+            <div class="flex justify-end">
+              <button id="tr-glossary-save" class="px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-border text-label-md font-semibold text-primary transition-colors">${t('translationGlossarySave')}</button>
+            </div>
+          </div>
+        </details>
+
         <!-- Filtros -->
         <div id="tr-filters" class="px-5 py-2 border-b border-border bg-surface-container-low flex flex-wrap items-center gap-2 shrink-0">
           <div class="relative flex items-center flex-1 min-w-[180px] max-w-sm">
@@ -167,6 +180,7 @@ export class TranslationModal {
     });
 
     await this.loadAiSettings();
+    await this.loadGlossary();
     await this.load();
   }
 
@@ -185,6 +199,7 @@ export class TranslationModal {
     root.querySelector('#tr-auto')?.addEventListener('click', () => void this.handleAutoTranslate());
     root.querySelector('#tr-clear')?.addEventListener('click', () => void this.handleClear());
     root.querySelector('#tr-ai-save')?.addEventListener('click', () => void this.saveAiSettings());
+    root.querySelector('#tr-glossary-save')?.addEventListener('click', () => void this.saveGlossary());
 
     root.querySelectorAll('.tr-filter').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -254,6 +269,37 @@ export class TranslationModal {
     }
   }
 
+  private async loadGlossary(): Promise<void> {
+    try {
+      const g = await api.getGlossary();
+      const ta = this.modalEl?.querySelector('#tr-glossary') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.value = Object.entries(g || {})
+          .map(([k, v]) => `${k} = ${v}`)
+          .join('\n');
+      }
+    } catch (_) {}
+  }
+
+  private async saveGlossary(): Promise<void> {
+    const ta = this.modalEl?.querySelector('#tr-glossary') as HTMLTextAreaElement | null;
+    if (!ta) return;
+    const map: Record<string, string> = {};
+    for (const line of ta.value.split(/\r?\n/)) {
+      const m = line.match(/^(.+?)\s*(?:=>|=|\t)\s*(.+)$/);
+      if (!m) continue;
+      const k = m[1].trim();
+      const v = m[2].trim();
+      if (k && v) map[k] = v;
+    }
+    try {
+      await api.saveGlossary(map);
+      toasts.show(t('translationGlossarySaved'), 'success', 2000);
+    } catch (err: any) {
+      toasts.show(`Glosario: ${err.message}`, 'error');
+    }
+  }
+
   private async load(): Promise<void> {
     const list = this.modalEl?.querySelector('#tr-list') as HTMLElement | null;
     if (list) {
@@ -277,6 +323,7 @@ export class TranslationModal {
       if (!view.supported) {
         this.modalEl?.querySelector('#tr-toolbar')?.classList.add('hidden');
         this.modalEl?.querySelector('#tr-ai-details')?.classList.add('hidden');
+        this.modalEl?.querySelector('#tr-glossary-details')?.classList.add('hidden');
         this.modalEl?.querySelector('#tr-filters')?.classList.add('hidden');
         this.modalEl?.querySelector('#tr-footer')?.classList.add('hidden');
         list?.classList.add('hidden');
@@ -550,7 +597,10 @@ export class TranslationModal {
       for (const err of res.errors || []) {
         toasts.show(err, 'error', 6000);
       }
-      toasts.show(`${t('translationDone')}: ${res.translated}`, 'success');
+      if (res.reused > 0) toasts.show(t('translationReused', res.reused), 'info', 4000);
+      if (res.translated > 0 || res.reused === 0) {
+        toasts.show(`${t('translationDone')}: ${res.translated}`, 'success');
+      }
     } catch (err: any) {
       toasts.show(`IA: ${err.message}`, 'error', 7000);
     } finally {

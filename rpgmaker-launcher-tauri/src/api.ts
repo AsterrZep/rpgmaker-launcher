@@ -128,6 +128,7 @@ export interface TranslationView {
 
 export interface AutoTranslateResult {
   translated: number;
+  reused: number;
   failed: number;
   batches: number;
   errors: string[];
@@ -597,6 +598,20 @@ class ApiClient {
   public async importTranslation(gameName: string, gamePath: string, path: string): Promise<TranslationView> {
     if (this.useTauri) {
       return this.invokeTauri<TranslationView>('import_translation', { gameName, gamePath, path });
+    }
+    throw new Error('La traducción solo está disponible en la aplicación de escritorio');
+  }
+
+  public async getGlossary(): Promise<Record<string, string>> {
+    if (this.useTauri) {
+      return this.invokeTauri<Record<string, string>>('get_glossary');
+    }
+    return {};
+  }
+
+  public async saveGlossary(entries: Record<string, string>): Promise<number> {
+    if (this.useTauri) {
+      return this.invokeTauri<number>('save_glossary', { entries });
     }
     throw new Error('La traducción solo está disponible en la aplicación de escritorio');
   }

@@ -56,9 +56,27 @@ pub struct SaveTranslationResult {
 #[derive(serde::Serialize)]
 pub struct AutoTranslateResult {
     pub translated: usize,
+    pub reused: usize,
     pub failed: usize,
     pub batches: usize,
     pub errors: Vec<String>,
+}
+
+/// Obtiene el glosario global (término original -> traducción preferida)
+#[command]
+pub async fn get_glossary(
+    state: tauri::State<'_, AppState>,
+) -> Result<BTreeMap<String, String>, String> {
+    Ok(translator::load_glossary(&translations_dir(&state)))
+}
+
+/// Guarda el glosario global y devuelve cuántos términos quedaron
+#[command]
+pub async fn save_glossary(
+    entries: BTreeMap<String, String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<usize, String> {
+    translator::save_glossary(&translations_dir(&state), &entries)
 }
 
 /// Obtiene los textos del juego y las traducciones guardadas
@@ -251,12 +269,47 @@ pub async fn auto_translate(
     if pending.is_empty() {
         return Ok(AutoTranslateResult {
             translated: 0,
+            reused: 0,
             failed: 0,
             batches: 0,
             errors: Vec::new(),
         });
     }
 
+    // Memoria de traducción: reutilizar textos ya traducidos en otros juegos
+    // al mismo idioma antes de llamar a la IA.
+    let memory = translator::collect_memory(&tdir, &game_name, &lang);
+    let mut reused = 0usize;
+    let mut to_translate: Vec<String> = Vec::new();
+    for original in pending {
+        if let Some(done) = memory.get(&original) {
+            tf.entries.insert(original, done.clone());
+            reused += 1;
+        } else {
+            to_translate.push(original);
+        }
+    }
+    if reused > 0 {
+        translator::save_translation(&tdir, &game_name, &tf)?;
+        if let Some(gp) = game_path.as_deref() {
+            refresh_live_translation(state.inner(), &game_name, gp, &tf.entries).await;
+        }
+    }
+    let pending = to_translate;
+    if pending.is_empty() {
+        return Ok(AutoTranslateResult {
+            translated: 0,
+            reused,
+            failed: 0,
+            batches: 0,
+            errors: Vec::new(),
+        });
+    }
+
+    let glossary: Vec<(String, String)> = translator::load_glossary(&tdir)
+        .into_iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+        .collect();
     let ai_cfg = state
         .config
         .get()
@@ -289,6 +342,7 @@ pub async fn auto_translate(
             &ai_cfg.model,
             chunk,
             &lang,
+            &glossary,
         )
         .await
         {
@@ -341,6 +395,7 @@ pub async fn auto_translate(
 
     Ok(AutoTranslateResult {
         translated,
+        reused,
         failed,
         batches: total_batches,
         errors,
