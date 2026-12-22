@@ -116,6 +116,16 @@ export class ShortcutsModal {
           </label>
         </div>
       </div>
+
+      <div class="flex flex-col gap-2">
+        <h3 class="text-label-md font-bold text-text-muted uppercase tracking-wider">Trucos, rewind y mandos por motor</h3>
+        <div class="flex flex-col gap-1.5 bg-surface-container-low p-3 rounded-lg border border-border text-[12px] text-text-muted">
+          <p><b class="text-on-surface">RPG Maker MV / MZ:</b> F8 abre el menú de trucos; F6 guarda un estado y F7 lo restaura (rewind).</p>
+          <p><b class="text-on-surface">Ren'Py:</b> Shift+O abre la consola de desarrollador del propio motor; PageUp o la rueda del ratón retroceden (rollback). El lanzador no inyecta código en Ren'Py.</p>
+          <p><b class="text-on-surface">XP / VX / VX Ace:</b> se ejecutan con mkxp-z y no admiten inyección JS. Usa el editor de partidas del lanzador o sincroniza tus saves.</p>
+          <p><b class="text-on-surface">Mando físico (Steam Deck, USB, Bluetooth):</b> se traduce solo a las teclas del juego: cruceta/stick para mover, A/Start aceptar, B/Back cancelar y X para correr.</p>
+        </div>
+      </div>
     `;
 
     // Handle key inputs
