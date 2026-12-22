@@ -16,13 +16,16 @@ export class SyncModal {
   private syncData: SyncStatus | null = null;
   private modalEl: HTMLElement | null = null;
   private folder: string = '';
+  private webdavUrl: string = '';
+  private webdavUser: string = '';
+  private webdavPass: string = '';
 
   public async open(): Promise<void> {
     this.modalEl = document.createElement('div');
     this.modalEl.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 select-none';
 
     this.modalEl.innerHTML = `
-      <div class="relative w-full max-w-[680px] bg-surface-container border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col h-[480px] animate-in fade-in zoom-in-95 duration-200">
+      <div class="relative w-full max-w-[680px] bg-surface-container border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col h-[580px] max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
         <!-- Header -->
         <div class="px-6 py-4 border-b border-border bg-surface-container-low shrink-0">
           <div class="flex justify-between items-center mb-2">
@@ -58,6 +61,33 @@ export class SyncModal {
           <p id="sync-folder-hint" class="hidden text-[11px] text-status-error mt-1.5">
             Elige la carpeta de destino con «Elegir...» o escríbela a mano.
           </p>
+
+          <!-- WebDAV -->
+          <details id="sync-webdav-details" class="mt-2 rounded-lg bg-surface border border-border">
+            <summary class="cursor-pointer px-2 py-1.5 text-label-md font-semibold text-text-muted hover:text-on-surface">${t('syncWebdavTitle')}</summary>
+            <div class="px-2 pb-2 grid grid-cols-1 md:grid-cols-3 gap-2">
+              <input id="input-webdav-url" type="text" placeholder="${t('syncWebdavUrl')}"
+                class="md:col-span-3 bg-surface-container border border-border rounded-lg px-2.5 py-1.5 text-body-md text-on-surface focus:outline-none focus:border-primary" />
+              <input id="input-webdav-user" type="text" placeholder="${t('syncWebdavUser')}"
+                class="bg-surface-container border border-border rounded-lg px-2.5 py-1.5 text-body-md text-on-surface focus:outline-none focus:border-primary" />
+              <input id="input-webdav-pass" type="password" placeholder="${t('syncWebdavPass')}"
+                class="bg-surface-container border border-border rounded-lg px-2.5 py-1.5 text-body-md text-on-surface focus:outline-none focus:border-primary" />
+              <div class="flex gap-2">
+                <button id="btn-webdav-save" class="flex-1 px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-border text-label-md font-semibold text-primary transition-colors whitespace-nowrap">${t('syncWebdavSave')}</button>
+                <button id="btn-webdav-test" class="flex-1 px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-border text-label-md font-semibold text-on-surface transition-colors whitespace-nowrap">${t('syncWebdavTest')}</button>
+              </div>
+              <div class="md:col-span-3 flex gap-2 justify-end">
+                <button id="btn-webdav-pull" class="px-3 py-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-primary border border-border text-label-md font-semibold transition-colors flex items-center gap-1 disabled:opacity-40 disabled:pointer-events-none">
+                  <span class="material-symbols-outlined text-[16px]">download</span>
+                  <span>${t('syncWebdavPull')}</span>
+                </button>
+                <button id="btn-webdav-push" class="px-3 py-1.5 rounded-lg bg-primary hover:bg-accent-hover text-on-primary text-label-md font-bold transition shadow-md flex items-center gap-1 disabled:opacity-40 disabled:pointer-events-none">
+                  <span class="material-symbols-outlined text-[16px]">upload</span>
+                  <span>${t('syncWebdavPush')}</span>
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- Table Container -->
@@ -129,6 +159,12 @@ export class SyncModal {
 
     this.modalEl.querySelector('#btn-sync-push')?.addEventListener('click', () => this.execute('push'));
     this.modalEl.querySelector('#btn-sync-pull')?.addEventListener('click', () => this.execute('pull'));
+    this.modalEl.querySelector('#btn-webdav-save')?.addEventListener('click', () => void this.saveWebdav());
+    this.modalEl.querySelector('#btn-webdav-test')?.addEventListener('click', () => void this.testWebdav());
+    this.modalEl.querySelector('#btn-webdav-push')?.addEventListener('click', () => void this.executeWebdav('push'));
+    this.modalEl.querySelector('#btn-webdav-pull')?.addEventListener('click', () => void this.executeWebdav('pull'));
+    const webdavUrlInput = this.modalEl.querySelector('#input-webdav-url') as HTMLInputElement | null;
+    webdavUrlInput?.addEventListener('input', () => this.updateFolderUi());
 
     const autoSyncChk = this.modalEl.querySelector('#chk-auto-sync') as HTMLInputElement;
     autoSyncChk?.addEventListener('change', async () => {
@@ -142,8 +178,90 @@ export class SyncModal {
       }
     });
 
+    await this.loadWebdavConfig();
     await this.loadData();
     this.updateFolderUi();
+  }
+
+  private readWebdavInputs(): { url: string; user: string; pass: string } {
+    return {
+      url: ((this.modalEl?.querySelector('#input-webdav-url') as HTMLInputElement)?.value || '').trim(),
+      user: ((this.modalEl?.querySelector('#input-webdav-user') as HTMLInputElement)?.value || '').trim(),
+      pass: (this.modalEl?.querySelector('#input-webdav-pass') as HTMLInputElement)?.value || '',
+    };
+  }
+
+  private async loadWebdavConfig(): Promise<void> {
+    try {
+      const cfg = await api.getConfig();
+      const s = cfg.sync || {};
+      this.webdavUrl = s.webdav_url || '';
+      this.webdavUser = s.webdav_user || '';
+      this.webdavPass = s.webdav_pass || '';
+      const urlInput = this.modalEl?.querySelector('#input-webdav-url') as HTMLInputElement | null;
+      const userInput = this.modalEl?.querySelector('#input-webdav-user') as HTMLInputElement | null;
+      const passInput = this.modalEl?.querySelector('#input-webdav-pass') as HTMLInputElement | null;
+      if (urlInput) urlInput.value = this.webdavUrl;
+      if (userInput) userInput.value = this.webdavUser;
+      if (passInput) passInput.value = this.webdavPass;
+    } catch (_) {}
+  }
+
+  private async saveWebdav(): Promise<void> {
+    const w = this.readWebdavInputs();
+    try {
+      const cfg = await api.getConfig();
+      cfg.sync = {
+        ...(cfg.sync || {}),
+        webdav_url: w.url,
+        webdav_user: w.user,
+        webdav_pass: w.pass,
+      };
+      await api.updateConfig(cfg);
+      this.webdavUrl = w.url;
+      this.webdavUser = w.user;
+      this.webdavPass = w.pass;
+      toasts.show(t('syncWebdavSaved'), 'info', 2000);
+      this.updateFolderUi();
+    } catch (err: any) {
+      toasts.show(`Error al guardar WebDAV: ${err.message}`, 'error');
+    }
+  }
+
+  private async testWebdav(): Promise<void> {
+    const w = this.readWebdavInputs();
+    if (!w.url) {
+      toasts.show(t('syncWebdavNoUrl'), 'warning');
+      return;
+    }
+    try {
+      await api.testWebdav(w.url, w.user, w.pass);
+      toasts.show(t('syncWebdavTestOk'), 'success');
+    } catch (err: any) {
+      toasts.show(`WebDAV: ${err.message}`, 'error', 7000);
+    }
+  }
+
+  private async executeWebdav(mode: 'push' | 'pull'): Promise<void> {
+    const w = this.readWebdavInputs();
+    if (!w.url) {
+      toasts.show(t('syncWebdavNoUrl'), 'warning');
+      return;
+    }
+    try {
+      toasts.show(`Ejecutando WebDAV (${mode === 'push' ? 'enviar' : 'traer'})...`, 'info');
+      const res = await api.executeWebdavSync(mode, w.url, w.user, w.pass);
+      const moved = (res.results || []).reduce((acc: number, r: any) => acc + (Number(r.count) || 0), 0);
+      if (moved > 0) {
+        toasts.show(`${t('toastSyncDone')} (${moved} archivo(s))`, 'success');
+      } else {
+        toasts.show(mode === 'pull' ? t('syncWebdavNothingPull') : t('syncWebdavNothingPush'), 'info');
+      }
+      await this.loadData();
+      this.updateFolderUi();
+    } catch (err: any) {
+      toasts.show(`WebDAV: ${err.message}`, 'error', 7000);
+    }
   }
 
   private updateFolderUi(): void {
@@ -159,6 +277,13 @@ export class SyncModal {
     if (openBtn) openBtn.disabled = !hasFolder;
     if (pushBtn) pushBtn.disabled = !hasFolder;
     if (pullBtn) pullBtn.disabled = !hasFolder;
+
+    const webdavUrl = ((this.modalEl.querySelector('#input-webdav-url') as HTMLInputElement | null)?.value || '').trim();
+    const hasWebdav = Boolean(webdavUrl);
+    const wPush = this.modalEl.querySelector('#btn-webdav-push') as HTMLButtonElement | null;
+    const wPull = this.modalEl.querySelector('#btn-webdav-pull') as HTMLButtonElement | null;
+    if (wPush) wPush.disabled = !hasWebdav;
+    if (wPull) wPull.disabled = !hasWebdav;
   }
 
   private async persistFolder(): Promise<void> {

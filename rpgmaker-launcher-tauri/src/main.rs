@@ -181,6 +181,9 @@ fn main() {
             commands::auto_translate,
             commands::get_glossary,
             commands::save_glossary,
+            // Comandos de WebDAV
+            commands::test_webdav,
+            commands::execute_webdav_sync,
         ])
         .setup(move |app| {
             diag("Tauri setup iniciado");

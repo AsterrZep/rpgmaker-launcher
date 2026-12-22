@@ -8,5 +8,6 @@
 // ============================================================
 
 pub mod sync;
+pub mod webdav;
 pub mod events;
 pub mod game_server;

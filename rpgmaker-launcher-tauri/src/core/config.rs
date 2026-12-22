@@ -74,6 +74,12 @@ pub struct SyncConfig {
     pub folder: Option<String>,
     #[serde(default)]
     pub auto: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webdav_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webdav_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webdav_pass: Option<String>,
 }
 
 /// Configuración de traducción automática (API compatible con OpenAI)

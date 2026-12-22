@@ -207,6 +207,15 @@ impl SyncService {
     }
 }
 
+/// Detecta un nombre de archivo de partida nativo (Save*.rxdata/rvdata/rvdata2).
+pub fn is_native_save_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.starts_with("save")
+        && (name.ends_with(".rxdata")
+            || name.ends_with(".rvdata")
+            || name.ends_with(".rvdata2"))
+}
+
 /// Detecta un archivo de partida nativo (Save*.rxdata/rvdata/rvdata2).
 pub fn is_native_save_file(path: &Path) -> bool {
     if !path.is_file() {
@@ -215,12 +224,8 @@ pub fn is_native_save_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-    name.starts_with("save")
-        && (name.ends_with(".rxdata")
-            || name.ends_with(".rvdata")
-            || name.ends_with(".rvdata2"))
+        .unwrap_or("");
+    is_native_save_name(name)
 }
 
 impl SyncPort for SyncService {

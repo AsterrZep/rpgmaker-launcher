@@ -146,6 +146,9 @@ export interface AppConfig {
   sync?: {
     folder?: string;
     auto?: boolean;
+    webdav_url?: string;
+    webdav_user?: string;
+    webdav_pass?: string;
   };
   ai?: {
     base_url?: string;
@@ -419,6 +422,30 @@ class ApiClient {
       return this.invokeTauri<SyncStatus>('get_sync_status');
     }
     return this.request('/api/sync/status');
+  }
+
+  public async testWebdav(url: string, user: string, password: string): Promise<string> {
+    if (this.useTauri) {
+      return this.invokeTauri<string>('test_webdav', { url, user, password });
+    }
+    throw new Error('WebDAV solo está disponible en la aplicación de escritorio');
+  }
+
+  public async executeWebdavSync(
+    mode: 'push' | 'pull',
+    url: string,
+    user: string,
+    password: string,
+  ): Promise<{ ok: boolean; mode: string; results: any[] }> {
+    if (this.useTauri) {
+      return this.invokeTauri<{ ok: boolean; mode: string; results: any[] }>('execute_webdav_sync', {
+        mode,
+        url,
+        user,
+        password,
+      });
+    }
+    throw new Error('WebDAV solo está disponible en la aplicación de escritorio');
   }
 
   public async executeSync(mode: 'push' | 'pull', folder?: string): Promise<{ ok: boolean; mode: string; results: any[] }> {

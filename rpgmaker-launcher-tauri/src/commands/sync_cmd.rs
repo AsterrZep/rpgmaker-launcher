@@ -10,7 +10,8 @@ use tauri::{command, Emitter};
 
 use crate::core::config::ConfigManager;
 use crate::core::state::AppState;
-use crate::services::sync::is_native_save_file;
+use crate::services::sync::{is_native_save_file, is_native_save_name};
+use crate::services::webdav::{self, WebDavClient};
 
 /// Estado de sincronización de un juego
 #[derive(serde::Serialize)]
@@ -232,6 +233,181 @@ pub async fn backup_saves(
     let path_str = backup_path.to_string_lossy().to_string();
     log::info!("Backup creado: {}", path_str);
     Ok(path_str)
+}
+
+/// Lee la configuración WebDAV guardada (URL, usuario, contraseña).
+async fn stored_webdav(state: &AppState) -> (String, String, String) {
+    let cfg = state.config.get().await;
+    match cfg.sync {
+        Some(s) => (
+            s.webdav_url.unwrap_or_default().trim().to_string(),
+            s.webdav_user.unwrap_or_default().trim().to_string(),
+            s.webdav_pass.unwrap_or_default(),
+        ),
+        None => (String::new(), String::new(), String::new()),
+    }
+}
+
+/// Prueba la conexión con un servidor WebDAV y las credenciales dadas.
+#[command]
+pub async fn test_webdav(url: String, user: String, password: String) -> Result<String, String> {
+    let client = WebDavClient::new(&url, &user, &password)?;
+    client.test().await?;
+    Ok("Conexión correcta".to_string())
+}
+
+/// Sincroniza las partidas con un servidor WebDAV (push o pull).
+/// La estructura remota es `<juego>/save/<archivo>`.
+#[command]
+pub async fn execute_webdav_sync(
+    mode: String,
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SyncResult, String> {
+    if mode != "push" && mode != "pull" {
+        return Err("Modo inválido: usar 'push' o 'pull'".to_string());
+    }
+    let (stored_url, stored_user, stored_pass) = stored_webdav(&state).await;
+    let url = url.unwrap_or(stored_url);
+    let user = user.unwrap_or(stored_user);
+    let password = password.unwrap_or(stored_pass);
+    if url.trim().is_empty() {
+        return Err("URL de WebDAV no configurada".to_string());
+    }
+
+    let client = WebDavClient::new(&url, &user, &password)?;
+    client
+        .test()
+        .await
+        .map_err(|e| format!("Conexión WebDAV fallida: {}", e))?;
+
+    let games = state.scan_games().await.map_err(|e| e.to_string())?;
+    let mut results: Vec<GameSyncResult> = Vec::new();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    for game in &games {
+        let save_subdir = game.path.join("save");
+        let (dir, native_only) = if save_subdir.is_dir() {
+            (save_subdir, false)
+        } else if matches!(game.engine.as_str(), "XP" | "VX" | "VXAce") {
+            (game.path.clone(), true)
+        } else {
+            continue;
+        };
+        let remote_dir = format!("{}/save", webdav::safe_segment(&game.name));
+
+        let count = if mode == "push" {
+            let mut n = 0usize;
+            if dir.is_dir() {
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("No se pudo leer {}: {}", dir.display(), e))?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    if native_only && !is_native_save_file(&path) {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let data = std::fs::read(&path)
+                        .map_err(|e| format!("No se pudo leer {}: {}", path.display(), e))?;
+                    let rel = format!("{}/{}", remote_dir, name);
+                    client
+                        .put_file(&rel, data)
+                        .await
+                        .map_err(|e| format!("{}: {}", game.name, e))?;
+                    n += 1;
+                }
+            }
+            n
+        } else {
+            let remote_files: Vec<String> = client
+                .list_files(&format!("{}/", remote_dir))
+                .await
+                .map_err(|e| format!("{}: {}", game.name, e))?
+                .into_iter()
+                .filter(|name| !name.contains('/') && !name.contains('\\') && name != "..")
+                .filter(|name| !native_only || is_native_save_name(name))
+                .collect();
+            if remote_files.is_empty() {
+                continue;
+            }
+
+            // Backup de las partidas locales antes de sobrescribir
+            let local_files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file() && (!native_only || is_native_save_file(p))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !local_files.is_empty() {
+                let backup_dir = ConfigManager::backups_dir()
+                    .join(webdav::safe_segment(&game.name))
+                    .join(format!("webdav-pre-pull-{}", timestamp));
+                if std::fs::create_dir_all(&backup_dir).is_ok() {
+                    for path in &local_files {
+                        if let Some(name) = path.file_name() {
+                            let _ = std::fs::copy(path, backup_dir.join(name));
+                        }
+                    }
+                    log::info!("Backup pre-pull WebDAV creado: {:?}", backup_dir);
+                }
+            }
+
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("No se pudo crear {}: {}", dir.display(), e))?;
+            let mut n = 0usize;
+            for name in remote_files {
+                let rel = format!("{}/{}", remote_dir, name);
+                if let Some(data) = client
+                    .get_file(&rel)
+                    .await
+                    .map_err(|e| format!("{}: {}", game.name, e))?
+                {
+                    std::fs::write(dir.join(&name), data)
+                        .map_err(|e| format!("No se pudo escribir {}: {}", name, e))?;
+                    n += 1;
+                }
+            }
+            n
+        };
+
+        if count > 0 {
+            results.push(GameSyncResult {
+                game: game.name.clone(),
+                count,
+            });
+        }
+    }
+
+    log::info!("Sincronización WebDAV completada: {} ({} juegos)", mode, results.len());
+    for r in &results {
+        let _ = app.emit(
+            "sync_complete",
+            serde_json::json!({"game": r.game, "direction": mode}),
+        );
+    }
+    Ok(SyncResult {
+        ok: true,
+        mode,
+        results,
+    })
 }
 
 /// Cuenta partidas nativas (Save*.rxdata/rvdata/rvdata2) en la raíz del juego.
