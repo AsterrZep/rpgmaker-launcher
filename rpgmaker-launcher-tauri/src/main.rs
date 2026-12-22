@@ -56,6 +56,7 @@ fn dirs() -> Option<PathBuf> {
 }
 
 fn main() {
+    let start_time = std::time::Instant::now();
     // =====================================================
     // DIAGNÓSTICO: Información del sistema
     // =====================================================
@@ -216,6 +217,10 @@ fn main() {
                 }
             }
 
+            diag(&format!(
+                "Inicio de UI (setup) en {} ms",
+                start_time.elapsed().as_millis()
+            ));
             diag("Tauri setup completado");
             Ok(())
         })
@@ -224,7 +229,10 @@ fn main() {
         .run(move |_app_handle, event| {
             match &event {
                 tauri::RunEvent::Ready => {
-                    diag("🚀 Tauri RunEvent::Ready");
+                    diag(&format!(
+                        "🚀 Tauri RunEvent::Ready ({} ms desde el arranque)",
+                        start_time.elapsed().as_millis()
+                    ));
                 }
                 tauri::RunEvent::WindowEvent { label, event, .. } => {
                     diag(&format!("🪟 WindowEvent [{}]: {:?}", label, event));
