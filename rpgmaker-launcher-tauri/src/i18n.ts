@@ -127,7 +127,7 @@ export const translations = {
     translationTranslated: "Traducidos",
     translationLang: "Idioma destino",
     translationSave: "Guardar",
-    translationSaved: "Traducción guardada. Reinicia el juego para aplicarla.",
+    translationSaved: "Traducción guardada. Si el juego está abierto, se actualiza en vivo.",
     translationImport: "Importar",
     translationExport: "Exportar",
     translationAuto: "Auto-traducir (IA)",
@@ -149,7 +149,7 @@ export const translations = {
     translationAiSaved: "Ajustes de IA guardados",
     translationOriginal: "Texto original",
     translationTarget: "Traducción",
-    translationApplyNote: "La traducción se aplica al lanzar el juego desde el lanzador.",
+    translationApplyNote: "La traducción se aplica en vivo si el juego está abierto; el engranaje de arriba a la derecha la vuelve a aplicar.",
   },
   en: {
     appTitle: "RPG Maker Launcher",
@@ -277,7 +277,7 @@ export const translations = {
     translationTranslated: "Translated",
     translationLang: "Target language",
     translationSave: "Save",
-    translationSaved: "Translation saved. Restart the game to apply it.",
+    translationSaved: "Translation saved. If the game is open, it updates live.",
     translationImport: "Import",
     translationExport: "Export",
     translationAuto: "Auto-translate (AI)",
@@ -299,7 +299,7 @@ export const translations = {
     translationAiSaved: "AI settings saved",
     translationOriginal: "Original text",
     translationTarget: "Translation",
-    translationApplyNote: "Translation is applied when you launch the game from the launcher.",
+    translationApplyNote: "Translation is applied live when the game is open; the gear at the top right applies it again.",
   }
 };
 

@@ -441,7 +441,7 @@ export class TranslationModal {
       if (e.translation.trim().length > 0) map[e.original] = e.translation;
     }
     try {
-      await api.saveTranslation(this.game.name, map, this.targetLang.trim() || undefined);
+      await api.saveTranslation(this.game.name, map, this.targetLang.trim() || undefined, this.game.path);
       this.dirty = false;
       this.updateToolbar();
       if (!silent) toasts.show(t('translationSaved'), 'success');
@@ -502,7 +502,7 @@ export class TranslationModal {
   private async handleClear(): Promise<void> {
     if (!window.confirm(t('translationClearConfirm'))) return;
     try {
-      await api.clearTranslation(this.game.name);
+      await api.clearTranslation(this.game.name, this.game.path);
       this.entries.forEach((e) => (e.translation = ''));
       this.dirty = false;
       this.updateToolbar();
@@ -545,6 +545,7 @@ export class TranslationModal {
         this.game.name,
         originals,
         this.targetLang.trim() || 'es',
+        this.game.path,
       );
       for (const err of res.errors || []) {
         toasts.show(err, 'error', 6000);

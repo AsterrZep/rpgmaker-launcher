@@ -15,10 +15,11 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, State as AxumState},
+    extract::{Path as AxumPath, Query as AxumQuery, State as AxumState},
     http::{header::CONTENT_TYPE, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -36,8 +37,51 @@ const CHEATS_JS: &str = include_str!("injected/cheats.js");
 const REWIND_JS: &str = include_str!("injected/rewind.js");
 const GAMEPAD_JS: &str = include_str!("injected/gamepad.js");
 const BROWSERKEYS_JS: &str = include_str!("injected/browserkeys.js");
+const LIVE_TRANSLATION_JS: &str = include_str!("injected/livetranslation.js");
 
 const JS_MIME: &str = "text/javascript; charset=utf-8";
+
+/// Estado de traducción en vivo, compartido entre el servidor y los comandos.
+/// El juego consulta `/__live/translations` y aplica los textos nuevos sin reiniciar.
+#[derive(Clone, Default)]
+pub struct LiveTranslation {
+    overlay: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    pairs: Arc<RwLock<Vec<(String, String)>>>,
+    version: Arc<AtomicU64>,
+}
+
+impl LiveTranslation {
+    /// Reemplaza overlay y pares, y aumenta la versión para avisar al juego.
+    pub async fn set(
+        &self,
+        overlay: HashMap<String, Vec<u8>>,
+        pairs: Vec<(String, String)>,
+    ) {
+        *self.overlay.write().await = overlay;
+        *self.pairs.write().await = pairs;
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Reemplaza solo el overlay (compatibilidad y pruebas) y aumenta la versión.
+    pub async fn set_overlay(&self, overlay: HashMap<String, Vec<u8>>) {
+        *self.overlay.write().await = overlay;
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub async fn overlay_get(&self, path: &str) -> Option<Vec<u8>> {
+        self.overlay.read().await.get(path).cloned()
+    }
+
+    pub async fn snapshot(&self) -> (u64, Vec<(String, String)>) {
+        let version = self.version.load(Ordering::SeqCst);
+        let pairs = self.pairs.read().await.clone();
+        (version, pairs)
+    }
+
+    pub async fn version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+}
 
 /// Estado compartido del servidor (para handlers Axum)
 #[derive(Clone)]
@@ -46,8 +90,8 @@ pub struct ServerState {
     pub port: u16,
     pub inject_scripts: Arc<RwLock<Vec<String>>>,
     pub config: Arc<RwLock<serde_json::Value>>,
-    /// Overlay de traducciones: ruta relativa (p.ej. "data/System.json") -> bytes
-    pub translation_overlay: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    /// Overlay de traducciones + pares para actualización en vivo.
+    pub live: LiveTranslation,
 }
 
 /// Handle para controlar el servidor (enviar shutdown signal)
@@ -91,7 +135,7 @@ impl GameServer {
                 port,
                 inject_scripts: Arc::new(RwLock::new(Vec::new())),
                 config: Arc::new(RwLock::new(serde_json::json!({}))),
-                translation_overlay: Arc::new(RwLock::new(HashMap::new())),
+                live: LiveTranslation::default(),
             },
             shutdown_tx: None,
             handle_tx: None,
@@ -105,11 +149,20 @@ impl GameServer {
         }
     }
 
+    /// Usa un estado de traducción en vivo compartido con la aplicación.
+    pub fn set_live_translation(&mut self, live: LiveTranslation) {
+        self.state.live = live;
+    }
+
+    /// Devuelve el estado de traducción en vivo de este servidor.
+    pub fn live_translation(&self) -> LiveTranslation {
+        self.state.live.clone()
+    }
+
     /// Registra los JSON parcheados con traducciones que se servirán
     /// en lugar de los archivos originales del juego.
     pub async fn set_translation_overlay(&mut self, overlay: HashMap<String, Vec<u8>>) {
-        let mut guard = self.state.translation_overlay.write().await;
-        *guard = overlay;
+        self.state.live.set_overlay(overlay).await;
     }
 
     /// Inicia el servidor y retorna el puerto real asignado.
@@ -184,6 +237,9 @@ impl GameServer {
             .route("/__cheats.js", get(Self::serve_cheats))
             .route("/__gamepad.js", get(Self::serve_gamepad))
             .route("/__browserkeys.js", get(Self::serve_browserkeys))
+            .route("/__livetranslation.js", get(Self::serve_livetranslation))
+            // Traducción en vivo (sondeo con versión)
+            .route("/__live/translations", get(Self::handle_live_translations))
             // Save API (Axum 0.7 usa :name)
             .route("/__save/__all", get(Self::handle_save_list))
             .route(
@@ -230,6 +286,28 @@ impl GameServer {
 
     async fn serve_browserkeys() -> impl IntoResponse {
         ([(CONTENT_TYPE, JS_MIME)], BROWSERKEYS_JS)
+    }
+
+    async fn serve_livetranslation() -> impl IntoResponse {
+        ([(CONTENT_TYPE, JS_MIME)], LIVE_TRANSLATION_JS)
+    }
+
+    async fn handle_live_translations(
+        AxumState(state): AxumState<ServerState>,
+        AxumQuery(query): AxumQuery<HashMap<String, String>>,
+    ) -> Result<Response, StatusCode> {
+        let (version, pairs) = state.live.snapshot().await;
+        let since = query.get("since").and_then(|s| s.parse::<u64>().ok());
+        let body = if since == Some(version) {
+            serde_json::json!({ "version": version, "unchanged": true })
+        } else {
+            serde_json::json!({ "version": version, "pairs": pairs })
+        };
+        Response::builder()
+            .header(CONTENT_TYPE, "application/json; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .body(Body::from(body.to_string()))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     }
 
     async fn serve_presets(
@@ -368,20 +446,17 @@ impl GameServer {
             let decoded = decode_percent(req_path);
 
             // Traducciones: servir la versión parcheada si existe
-            {
-                let overlay = state.translation_overlay.read().await;
-                if let Some(data) = overlay.get(&decoded) {
-                    let mime = if decoded.to_ascii_lowercase().ends_with(".json") {
-                        "application/json; charset=utf-8"
-                    } else {
-                        "application/octet-stream"
-                    };
-                    let resp = Response::builder()
-                        .header(CONTENT_TYPE, mime)
-                        .body(Body::from(data.clone()))
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                    return Ok(resp);
-                }
+            if let Some(data) = state.live.overlay_get(&decoded).await {
+                let mime = if decoded.to_ascii_lowercase().ends_with(".json") {
+                    "application/json; charset=utf-8"
+                } else {
+                    "application/octet-stream"
+                };
+                let resp = Response::builder()
+                    .header(CONTENT_TYPE, mime)
+                    .body(Body::from(data))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                return Ok(resp);
             }
 
             let file_path = state.game_dir.join(&decoded);
@@ -416,6 +491,7 @@ impl GameServer {
             "/__cheats.js",
             "/__gamepad.js",
             "/__browserkeys.js",
+            "/__livetranslation.js",
         ];
 
         let mut modified = content;
@@ -600,6 +676,95 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), 200, "fallo sirviendo {}", script);
         }
+    }
+
+    #[tokio::test]
+    async fn test_live_translations_endpoint() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path();
+        std::fs::write(
+            game_dir.join("index.html"),
+            "<html><head></head><body>x</body></html>",
+        )
+        .unwrap();
+
+        let mut server = GameServer::new(game_dir.to_path_buf(), 0);
+        let live = server.live_translation();
+        let mut overlay = HashMap::new();
+        overlay.insert(
+            "data/System.json".to_string(),
+            b"{\"gameTitle\":\"Hola\"}".to_vec(),
+        );
+        live.set(overlay, vec![("Hello".to_string(), "Hola".to_string())])
+            .await;
+
+        let port = server.start("test").await.unwrap();
+        let _stop = server.take_shutdown();
+        let base = format!("http://127.0.0.1:{}", port);
+        let client = reqwest::Client::new();
+
+        let index = client
+            .get(format!("{}/", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(index.contains("/__livetranslation.js"));
+
+        let script = client
+            .get(format!("{}/__livetranslation.js", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(script.status(), 200);
+
+        let v1: serde_json::Value = client
+            .get(format!("{}/__live/translations", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let version = v1["version"].as_u64().unwrap();
+        assert_eq!(v1["pairs"][0][0], "Hello");
+        assert_eq!(v1["pairs"][0][1], "Hola");
+
+        let same: serde_json::Value = client
+            .get(format!(
+                "{}/__live/translations?since={}",
+                base, version
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(same["unchanged"], true);
+        assert!(same.get("pairs").is_none());
+
+        // Al guardar cambios sube la versión y llegan los pares nuevos
+        live.set(
+            HashMap::new(),
+            vec![("Hello".to_string(), "Saludos".to_string())],
+        )
+        .await;
+        let v2: serde_json::Value = client
+            .get(format!(
+                "{}/__live/translations?since={}",
+                base, version
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(v2["version"].as_u64().unwrap() > version);
+        assert_eq!(v2["pairs"][0][1], "Saludos");
     }
 
     #[tokio::test]

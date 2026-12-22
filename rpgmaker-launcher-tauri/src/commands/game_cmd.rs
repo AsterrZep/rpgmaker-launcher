@@ -88,12 +88,18 @@ pub async fn launch_game(
             .data_dir
             .join(crate::engine::translator::TRANSLATIONS_DIR);
         let tr_entries = crate::engine::translator::load_entries(&translations_dir, &game_name);
+        let pairs: Vec<(String, String)> = tr_entries
+            .iter()
+            .filter(|(_, t)| !t.trim().is_empty())
+            .map(|(o, t)| (o.clone(), t.clone()))
+            .collect();
         let overlay = tokio::task::spawn_blocking(move || {
             crate::engine::translator::build_overlay(&path, &tr_entries)
         })
         .await
         .unwrap_or_default();
-        server.set_translation_overlay(overlay).await;
+        state.live_translation.set(overlay, pairs).await;
+        server.set_live_translation(state.live_translation.clone());
 
         match server.start(&game_name).await {
             Ok(actual_port) => {

@@ -37,6 +37,8 @@ pub struct AppState {
     pub plugin_engine: Arc<PluginEngine>,
     pub process_manager: Arc<ProcessManager>,
     pub sync_service: Arc<SyncService>,
+    /// Estado de traducción en vivo compartido con el servidor de juegos web.
+    pub live_translation: crate::services::game_server::LiveTranslation,
 }
 
 impl AppState {
@@ -66,6 +68,7 @@ impl AppState {
             plugin_engine: Arc::new(PluginEngine::new()),
             process_manager: Arc::new(ProcessManager::new()),
             sync_service: Arc::new(SyncService::new(PathBuf::new(), false)),
+            live_translation: crate::services::game_server::LiveTranslation::default(),
         }
     }
 
@@ -273,6 +276,7 @@ impl Clone for AppState {
             plugin_engine: Arc::clone(&self.plugin_engine),
             process_manager: Arc::clone(&self.process_manager),
             sync_service: Arc::clone(&self.sync_service),
+            live_translation: self.live_translation.clone(),
         }
     }
 }

@@ -564,20 +564,25 @@ class ApiClient {
     gameName: string,
     entries: Record<string, string>,
     targetLang?: string,
+    gamePath?: string,
   ): Promise<{ ok: boolean; translated: number }> {
     if (this.useTauri) {
       return this.invokeTauri<{ ok: boolean; translated: number }>('save_translation', {
         gameName,
         entries,
         targetLang: targetLang ?? null,
+        gamePath: gamePath ?? null,
       });
     }
     throw new Error('La traducción solo está disponible en la aplicación de escritorio');
   }
 
-  public async clearTranslation(gameName: string): Promise<{ ok: boolean; translated: number }> {
+  public async clearTranslation(gameName: string, gamePath?: string): Promise<{ ok: boolean; translated: number }> {
     if (this.useTauri) {
-      return this.invokeTauri<{ ok: boolean; translated: number }>('clear_translation', { gameName });
+      return this.invokeTauri<{ ok: boolean; translated: number }>('clear_translation', {
+        gameName,
+        gamePath: gamePath ?? null,
+      });
     }
     throw new Error('La traducción solo está disponible en la aplicación de escritorio');
   }
@@ -596,9 +601,14 @@ class ApiClient {
     throw new Error('La traducción solo está disponible en la aplicación de escritorio');
   }
 
-  public async autoTranslate(gameName: string, originals: string[], targetLang: string): Promise<AutoTranslateResult> {
+  public async autoTranslate(gameName: string, originals: string[], targetLang: string, gamePath?: string): Promise<AutoTranslateResult> {
     if (this.useTauri) {
-      return this.invokeTauri<AutoTranslateResult>('auto_translate', { gameName, originals, targetLang });
+      return this.invokeTauri<AutoTranslateResult>('auto_translate', {
+        gameName,
+        originals,
+        targetLang,
+        gamePath: gamePath ?? null,
+      });
     }
     throw new Error('La traducción solo está disponible en la aplicación de escritorio');
   }

@@ -17,6 +17,34 @@ fn translations_dir(state: &AppState) -> PathBuf {
     state.data_dir.join(translator::TRANSLATIONS_DIR)
 }
 
+/// Reconstruye overlay y pares y los envía al juego activo si coincide.
+/// Así los cambios se aplican sin reiniciar el juego.
+async fn refresh_live_translation(
+    state: &AppState,
+    game_name: &str,
+    game_path: &str,
+    entries: &BTreeMap<String, String>,
+) {
+    let session = state.get_session().await;
+    if session.game_name.as_deref() != Some(game_name) {
+        return;
+    }
+    let root = PathBuf::from(game_path);
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .filter(|(_, t)| !t.trim().is_empty())
+        .map(|(o, t)| (o.clone(), t.clone()))
+        .collect();
+    let entries_for_overlay = entries.clone();
+    let overlay = tokio::task::spawn_blocking(move || {
+        translator::build_overlay(&root, &entries_for_overlay)
+    })
+    .await
+    .unwrap_or_default();
+    state.live_translation.set(overlay, pairs).await;
+    log::info!("Traducción en vivo actualizada para '{}'", game_name);
+}
+
 /// Resultado simple al guardar/limpiar traducciones
 #[derive(serde::Serialize)]
 pub struct SaveTranslationResult {
@@ -51,6 +79,7 @@ pub async fn get_translation(
 #[command]
 pub async fn save_translation(
     game_name: String,
+    game_path: Option<String>,
     entries: BTreeMap<String, String>,
     target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
@@ -69,9 +98,13 @@ pub async fn save_translation(
         .collect();
 
     let saved = translator::save_translation(&tdir, &game_name, &tf)?;
+    let translated = saved.entries.len();
+    if let Some(gp) = game_path {
+        refresh_live_translation(state.inner(), &game_name, &gp, &tf.entries).await;
+    }
     Ok(SaveTranslationResult {
         ok: true,
-        translated: saved.entries.len(),
+        translated,
     })
 }
 
@@ -79,12 +112,16 @@ pub async fn save_translation(
 #[command]
 pub async fn clear_translation(
     game_name: String,
+    game_path: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<SaveTranslationResult, String> {
     let tdir = translations_dir(&state);
     let path = translator::translation_path(&tdir, &game_name);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("No se pudo borrar: {}", e))?;
+    }
+    if let Some(gp) = game_path {
+        refresh_live_translation(state.inner(), &game_name, &gp, &BTreeMap::new()).await;
     }
     Ok(SaveTranslationResult {
         ok: true,
@@ -166,6 +203,7 @@ pub async fn import_translation(
         }
     }
     translator::save_translation(&tdir, &game_name, &tf)?;
+    refresh_live_translation(state.inner(), &game_name, &game_path, &tf.entries).await;
 
     let root = PathBuf::from(game_path);
     tokio::task::spawn_blocking(move || translator::view_for(&tdir, &game_name, &root))
@@ -177,6 +215,7 @@ pub async fn import_translation(
 #[command]
 pub async fn auto_translate(
     game_name: String,
+    game_path: Option<String>,
     originals: Vec<String>,
     target_lang: String,
     app: tauri::AppHandle,
@@ -262,6 +301,9 @@ pub async fn auto_translate(
                 }
                 // Guardar tras cada lote para no perder progreso
                 translator::save_translation(&tdir, &game_name, &tf)?;
+                if let Some(gp) = game_path.as_deref() {
+                    refresh_live_translation(state.inner(), &game_name, gp, &tf.entries).await;
+                }
             }
             Err(e) => {
                 failed += chunk.len();
@@ -292,6 +334,9 @@ pub async fn auto_translate(
 
     if translated > 0 || failed == 0 {
         translator::save_translation(&tdir, &game_name, &tf)?;
+        if let Some(gp) = game_path.as_deref() {
+            refresh_live_translation(state.inner(), &game_name, gp, &tf.entries).await;
+        }
     }
 
     Ok(AutoTranslateResult {
