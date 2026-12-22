@@ -37,11 +37,12 @@ pub const ENGINE_LABELS: &[(&str, &str)] = &[
     ("web", "Web (MV/MZ)"),
     ("2000-2003", "RPG Maker 2000/2003"),
     ("renpy", "Ren'Py"),
+    ("renpy-win", "Ren'Py (Windows / Wine)"),
     ("VXAce", "RPG Maker VX Ace"),
     ("VX", "RPG Maker VX"),
     ("XP", "RPG Maker XP"),
     ("incomplete", "Descarga incompleta"),
-    ("renpy-incomplete", "Ren'Py sin parte Linux"),
+    ("renpy-incomplete", "Ren'Py sin ejecutable Linux/Windows"),
 ];
 
 /// Entrada del caché de detección
@@ -153,14 +154,17 @@ impl GameDetector {
             return Some((parent, "2000-2003".to_string()));
         }
 
-        // 4. Ren'Py
-        if let Some(_py) = Self::find_glob(&path_buf, "*.py", MAX_DEPTH) {
-            let renpy_dir = path_buf.join("renpy");
-            let game_dir = path_buf.join("game");
-            if renpy_dir.exists() && game_dir.exists() {
-                // Verificar librerías de Ren'Py
-                if Self::renpy_lib_ok(&path_buf) {
-                    return Some((path_buf, "renpy".to_string()));
+        // 4. Ren'Py (Linux o Windows; versiones 6, 7 y 8)
+        if let Some(renpy_dir) = Self::find_dir(&path_buf, "renpy", MAX_DEPTH) {
+            if let Some(root) = renpy_dir.parent().map(|p| p.to_path_buf()) {
+                let has_scripts = Self::find_glob(&renpy_dir, "*.py", 2).is_some();
+                if has_scripts && root.join("game").is_dir() {
+                    if Self::renpy_lib_ok(&root) {
+                        return Some((root, "renpy".to_string()));
+                    }
+                    if Self::renpy_win_ok(&root) {
+                        return Some((root, "renpy-win".to_string()));
+                    }
                 }
             }
         }
@@ -243,13 +247,40 @@ impl GameDetector {
         None
     }
 
-    /// Verifica que Ren'Py tenga las librerías necesarias
+    /// Verifica que Ren'Py tenga librerías Linux de cualquier versión.
+    /// Ren'Py 6/7 usa `py2-linux-*`; Ren'Py 8 usa `py3-linux-*`.
+    /// También vale `linux-x86_64`, `linux-aarch64` y similares.
     fn renpy_lib_ok(root: &Path) -> bool {
         let lib_dir = root.join("lib");
-        for dir in &["linux-x86_64", "linux-i686", "py2-linux-x86_64", "py2-linux-i686"] {
-            if lib_dir.join(dir).exists() {
+        let Ok(entries) = std::fs::read_dir(&lib_dir) else {
+            return false;
+        };
+        entries.filter_map(|e| e.ok()).any(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            e.path().is_dir() && name.contains("linux")
+        })
+    }
+
+    /// Detecta una distribución de Ren'Py solo para Windows (sin librerías Linux).
+    fn renpy_win_ok(root: &Path) -> bool {
+        let lib_dir = root.join("lib");
+        if let Ok(entries) = std::fs::read_dir(&lib_dir) {
+            let has_windows = entries.filter_map(|e| e.ok()).any(|e| {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                e.path().is_dir() && name.contains("windows")
+            });
+            if has_windows {
                 return true;
             }
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            return entries.filter_map(|e| e.ok()).any(|e| {
+                e.path().is_file()
+                    && e.file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .ends_with(".exe")
+            });
         }
         false
     }
@@ -306,6 +337,11 @@ impl GameDetector {
     /// Verifica si un motor es web (MV/MZ)
     pub fn is_web_engine(engine: &str) -> bool {
         matches!(engine, "MZ" | "MV" | "web")
+    }
+
+    /// Verifica si un motor usa Ren'Py (Linux o Windows)
+    pub fn is_renpy_engine(engine: &str) -> bool {
+        matches!(engine, "renpy" | "renpy-win")
     }
 
     /// Verifica si un juego está incompleto
@@ -520,6 +556,51 @@ mod tests {
         assert!(result.is_some());
         let (_, engine) = result.unwrap();
         assert_eq!(engine, "XP");
+    }
+
+    #[tokio::test]
+    async fn test_detect_renpy_py3_linux() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path().join("Renpy8");
+        std::fs::create_dir_all(game_dir.join("renpy")).unwrap();
+        std::fs::create_dir_all(game_dir.join("game")).unwrap();
+        std::fs::create_dir_all(game_dir.join("lib/py3-linux-x86_64")).unwrap();
+        std::fs::write(game_dir.join("renpy/__init__.py"), "").unwrap();
+
+        let detector = GameDetector::new();
+        let (_, engine) = detector.detect_engine(&game_dir).await.unwrap();
+        assert_eq!(engine, "renpy");
+    }
+
+    #[tokio::test]
+    async fn test_detect_renpy_windows_only() {
+        let dir = tempdir().unwrap();
+        let game_dir = dir.path().join("RenpyWin");
+        std::fs::create_dir_all(game_dir.join("renpy")).unwrap();
+        std::fs::create_dir_all(game_dir.join("game")).unwrap();
+        std::fs::create_dir_all(game_dir.join("lib/windows-x86_64")).unwrap();
+        std::fs::write(game_dir.join("renpy/__init__.py"), "").unwrap();
+        std::fs::write(game_dir.join("Game.exe"), b"MZ").unwrap();
+
+        let detector = GameDetector::new();
+        let (_, engine) = detector.detect_engine(&game_dir).await.unwrap();
+        assert_eq!(engine, "renpy-win");
+    }
+
+    #[tokio::test]
+    async fn test_detect_vxace_windows_exe() {
+        let dir = tempdir().unwrap();
+        let outer = dir.path().join("Juego");
+        let inner = outer.join("Juego v1.0");
+        std::fs::create_dir_all(inner.join("System")).unwrap();
+        std::fs::write(inner.join("Game.exe"), b"MZ").unwrap();
+        std::fs::write(inner.join("System/RGSS301.dll"), b"MZ").unwrap();
+        std::fs::write(inner.join("Game.rgss3a"), b"MZ").unwrap();
+
+        let detector = GameDetector::new();
+        let (root, engine) = detector.detect_engine(&outer).await.unwrap();
+        assert_eq!(engine, "VXAce");
+        assert_eq!(root, inner);
     }
 
     #[tokio::test]

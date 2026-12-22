@@ -86,34 +86,54 @@ impl ProcessManager {
 
         let mut cmd = match engine {
             "2000-2003" => {
-                let mut c = Command::new("easyrpg-player");
-                c.arg(game_dir);
-                c
+                if let Some(easyrpg) = Self::find_in_path("easyrpg-player") {
+                    let mut c = Command::new(easyrpg);
+                    c.arg(game_dir);
+                    c
+                } else {
+                    // Respaldo: ejecutar RPG_RT.exe con Wine
+                    self.wine_for_exe(game_dir, &["RPG_RT.exe"], "RPG Maker 2000/2003")?
+                }
             }
-            "renpy" => {
-                // Buscar script de lanzamiento de Ren'Py
-                let sh = self.find_renpy_launcher(game_dir)?;
-                Command::new(sh)
+            "renpy" => self.renpy_command(game_dir)?,
+            "renpy-win" => {
+                let wine = Self::find_wine().ok_or_else(|| {
+                    AppError::ProcessError(
+                        "Ren'Py para Windows necesita Wine instalado".into(),
+                    )
+                })?;
+                let exe = Self::find_game_exe(game_dir, &[]).ok_or_else(|| {
+                    AppError::ProcessError("No se encontró el .exe de Ren'Py".into())
+                })?;
+                Self::wine_command(&wine, &exe, game_dir)
             }
             "VXAce" | "VX" | "XP" => {
-                // Buscar mkxp-z
-                let mkxpz = self.find_mkxpz()?;
-                let mut c = Command::new(mkxpz);
-                c.current_dir(game_dir);
-                c.env("SRCDIR", game_dir);
-                if !rtp_paths.is_empty() && !game_dir.join("mkxp.json").exists() {
-                    if let Some(root) = wrapper_root {
-                        if let Some(dir) = crate::engine::rtp::write_mkxp_wrapper(
-                            root,
-                            game_name,
-                            game_dir,
-                            rtp_paths,
-                        ) {
-                            c.current_dir(dir);
+                // Preferir mkxp-z; si no está, usar Wine con el .exe del juego
+                match self.find_mkxpz() {
+                    Ok(mkxpz) => {
+                        let mut c = Command::new(mkxpz);
+                        c.current_dir(game_dir);
+                        c.env("SRCDIR", game_dir);
+                        if !rtp_paths.is_empty() && !game_dir.join("mkxp.json").exists() {
+                            if let Some(root) = wrapper_root {
+                                if let Some(dir) = crate::engine::rtp::write_mkxp_wrapper(
+                                    root,
+                                    game_name,
+                                    game_dir,
+                                    rtp_paths,
+                                ) {
+                                    c.current_dir(dir);
+                                }
+                            }
                         }
+                        c
                     }
+                    Err(_) => self.wine_for_exe(
+                        game_dir,
+                        &["Game.exe"],
+                        &format!("RPG Maker {}", engine),
+                    )?,
                 }
-                c
             }
             _ => return Err(AppError::UnsupportedEngine(engine.to_string())),
         };
@@ -190,41 +210,193 @@ impl ProcessManager {
         }
     }
 
-    /// Busca el script de lanzamiento de Ren'Py
-    fn find_renpy_launcher(&self, game_dir: &PathBuf) -> AppResult<PathBuf> {
-        // Buscar .sh junto al .py principal
-        for entry in std::fs::read_dir(game_dir)? {
-            let entry = entry?;
-            let path = entry.path();
+    /// Busca un ejecutable en PATH
+    fn find_in_path(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+    }
 
-            if path.is_file() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.ends_with(".sh") {
-                        return Ok(path);
-                    }
-                }
+    /// Busca Wine en PATH y rutas habituales
+    fn find_wine() -> Option<PathBuf> {
+        if let Some(p) = Self::find_in_path("wine") {
+            return Some(p);
+        }
+        ["/usr/bin/wine", "/usr/local/bin/wine", "/usr/games/wine"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
+
+    /// Busca el .exe principal del juego. Prefiere los nombres indicados.
+    fn find_game_exe(game_dir: &Path, preferred: &[&str]) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(game_dir).ok()?;
+        let mut others: Vec<PathBuf> = Vec::new();
+
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
             }
+            let lower = entry.file_name().to_string_lossy().to_lowercase();
+            if !lower.ends_with(".exe") {
+                continue;
+            }
+            if preferred.iter().any(|p| lower == p.to_lowercase()) {
+                return Some(path);
+            }
+            // Ignorar instaladores y utilidades
+            if lower.starts_with("unins")
+                || lower.contains("vcredist")
+                || lower.contains("dxsetup")
+                || lower.contains("update")
+                || lower.contains("setup")
+            {
+                continue;
+            }
+            others.push(path);
         }
 
+        others.sort();
+        others.into_iter().next()
+    }
+
+    /// Comando para ejecutar un .exe de Windows con Wine
+    fn wine_command(wine: &Path, exe: &Path, game_dir: &Path) -> Command {
+        let mut c = Command::new(wine);
+        c.arg(exe);
+        c.current_dir(game_dir);
+        c.env("WINEDEBUG", "-all");
+        // Evitar avisos de Gecko/Mono al primer arranque
+        c.env("WINEDLLOVERRIDES", "mscoree,mshtml=");
+        c
+    }
+
+    /// Lanza un .exe con Wine si existe Wine y el ejecutable.
+    fn wine_for_exe(
+        &self,
+        game_dir: &Path,
+        preferred: &[&str],
+        label: &str,
+    ) -> AppResult<Command> {
+        let wine = Self::find_wine().ok_or_else(|| {
+            AppError::ProcessError(format!(
+                "No hay runtime para {} (instala mkxp-z, EasyRPG o Wine)",
+                label
+            ))
+        })?;
+        let exe = Self::find_game_exe(game_dir, preferred).ok_or_else(|| {
+            AppError::ProcessError(format!("No se encontró el .exe del juego {}", label))
+        })?;
+        Ok(Self::wine_command(&wine, &exe, game_dir))
+    }
+
+    /// Prepara el lanzamiento de Ren'Py: script Linux o .exe con Wine.
+    fn renpy_command(&self, game_dir: &Path) -> AppResult<Command> {
+        if let Ok(sh) = self.find_renpy_launcher(game_dir) {
+            let mut c = Command::new(sh);
+            c.current_dir(game_dir);
+            return Ok(c);
+        }
+        if let Some(wine) = Self::find_wine() {
+            if let Some(exe) = Self::find_game_exe(game_dir, &[]) {
+                return Ok(Self::wine_command(&wine, &exe, game_dir));
+            }
+        }
         Err(AppError::LauncherError(
             "No se encontró script de lanzamiento de Ren'Py".into(),
         ))
     }
 
+    /// Busca el script de lanzamiento de Ren'Py.
+    /// Prefiere el .sh con el mismo nombre que el .exe del juego.
+    fn find_renpy_launcher(&self, game_dir: &Path) -> AppResult<PathBuf> {
+        let mut scripts: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(game_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.ends_with(".sh") && !name.starts_with('.') {
+                        scripts.push(path);
+                    }
+                }
+            }
+        }
+        scripts.sort();
+
+        let exe_stem = Self::find_game_exe(game_dir, &[])
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()));
+        let chosen = exe_stem
+            .and_then(|stem| {
+                scripts.iter().find(|p| {
+                    p.file_stem()
+                        .map(|s| s.to_string_lossy().to_lowercase() == stem)
+                        .unwrap_or(false)
+                })
+            })
+            .cloned()
+            .or_else(|| scripts.into_iter().next());
+
+        let script = chosen.ok_or_else(|| {
+            AppError::LauncherError("No se encontró script de lanzamiento de Ren'Py".into())
+        })?;
+        Self::ensure_executable(&script);
+        Ok(script)
+    }
+
+    /// Da permiso de ejecución al script si le falta.
+    #[cfg(unix)]
+    fn ensure_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.mode() & 0o111 == 0 {
+                perms.set_mode(perms.mode() | 0o100);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn ensure_executable(_path: &Path) {}
+
     /// Busca el runtime mkxp-z
     fn find_mkxpz(&self) -> AppResult<PathBuf> {
-        let candidates = vec![
-            std::env::current_exe()?
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.join("runtimes").join("mkxp-z"))
-                .unwrap_or_default(),
-            PathBuf::from("runtimes/mkxp-z"),
-            PathBuf::from("/usr/bin/mkxp-z"),
-        ];
+        let mut candidates: Vec<PathBuf> = Vec::new();
+
+        // `runtimes/` junto al binario o en sus carpetas superiores
+        if let Ok(exe) = std::env::current_exe() {
+            let mut dir = exe.parent();
+            for _ in 0..4 {
+                if let Some(d) = dir {
+                    candidates.push(d.join("runtimes").join("mkxp-z"));
+                    dir = d.parent();
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("runtimes").join("mkxp-z"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(
+                PathBuf::from(home)
+                    .join(".local/share/rpgmaker-launcher/runtimes/mkxp-z"),
+            );
+        }
+        for p in ["/usr/bin/mkxp-z", "/usr/local/bin/mkxp-z", "/usr/games/mkxp-z"] {
+            candidates.push(PathBuf::from(p));
+        }
+        if let Some(p) = Self::find_in_path("mkxp-z") {
+            candidates.push(p);
+        }
+        if let Some(p) = Self::find_in_path("mkxp-z.x86_64") {
+            candidates.push(p);
+        }
 
         for candidate in candidates {
-            if candidate.exists() && candidate.is_file() {
+            if candidate.is_file() {
                 return Ok(candidate);
             }
         }

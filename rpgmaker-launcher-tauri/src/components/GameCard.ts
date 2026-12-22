@@ -49,6 +49,7 @@ export class GameCard {
       case 'VXAce':
         return 'bg-surface-variant text-text-muted';
       case 'renpy':
+      case 'renpy-win':
         return 'bg-status-success/20 text-status-success';
       default:
         return 'bg-surface-variant text-text-muted';

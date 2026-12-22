@@ -163,7 +163,8 @@ export class App {
         // Juegos nativos (Ren'Py/XP/VX/mkxp-z/EasyRPG): sin servidor HTTP.
         // Confirmamos al instante que el proceso arrancó mientras la
         // ventana del juego tarda en aparecer.
-        toasts.show(`${data.engine === 'renpy' ? "Ren'Py" : 'Juego nativo'} lanzado: abriendo ventana...`, 'info', 4000);
+        const engineLabel = data.engine === 'renpy' || data.engine === 'renpy-win' ? "Ren'Py" : 'Juego nativo';
+        toasts.show(`${engineLabel} lanzado: abriendo ventana...`, 'info', 4000);
       },
     });
 
