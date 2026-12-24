@@ -440,7 +440,7 @@ mod tests {
         assert!(!st.easyrpg);
 
         std::fs::write(dir.path().join("mkxp-z"), b"\x7fELF").unwrap();
-        std::fs::write(dir.path().join("easyrpg-player.AppImage"), b"\x7fELF").unwrap();
+        std::fs::write(dir.path().join("easyrpg-player"), b"\x7fELF").unwrap();
         let st = status(dir.path());
         assert!(st.mkxpz);
         assert!(st.easyrpg);
