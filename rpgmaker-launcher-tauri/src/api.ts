@@ -116,6 +116,20 @@ export interface RtpStatus {
   rtp_dir: string | null;
 }
 
+export interface RuntimeStatus {
+  mkxpz: boolean;
+  easyrpg: boolean;
+  wine: boolean;
+  dir: string;
+}
+
+export interface RuntimeInstall {
+  mkxpz: boolean;
+  easyrpg: boolean;
+  wine: boolean;
+  messages: string[];
+}
+
 export interface TranslationView {
   supported: boolean;
   entries: TranslationEntry[];
@@ -559,6 +573,21 @@ class ApiClient {
     return { required: false, found: true, names: [], missing: [], paths: [], search_dir: '', rtp_dir: null };
   }
 
+  // Runtimes nativos (mkxp-z / EasyRPG Player)
+  public async getRuntimes(): Promise<RuntimeStatus> {
+    if (this.useTauri) {
+      return this.invokeTauri<RuntimeStatus>('get_runtimes');
+    }
+    return { mkxpz: false, easyrpg: false, wine: false, dir: '' };
+  }
+
+  public async ensureRuntimes(): Promise<RuntimeInstall> {
+    if (this.useTauri) {
+      return this.invokeTauri<RuntimeInstall>('ensure_runtimes');
+    }
+    return { mkxpz: false, easyrpg: false, wine: false, messages: [] };
+  }
+
   // Cover Images
   public async getCoverImage(gameName: string, gamePath?: string): Promise<{ found: boolean; data?: number[]; mime_type: string }> {
     if (this.useTauri) {
@@ -663,6 +692,7 @@ class ApiClient {
     onSyncComplete?: (data: any) => void;
     onGameLaunched?: (data: any) => void;
     onTranslationProgress?: (data: any) => void;
+    onRuntimeProgress?: (data: any) => void;
   }): () => void {
     if (this.useTauri) {
       // Eventos nativos de Tauri (el backend usa app.emit)
@@ -680,6 +710,7 @@ class ApiClient {
         await reg('sync_complete', callbacks.onSyncComplete);
         await reg('game_launched', callbacks.onGameLaunched);
         await reg('translation_progress', callbacks.onTranslationProgress);
+        await reg('runtime_progress', callbacks.onRuntimeProgress);
       }).catch(() => {});
       return () => {
         cancelled = true;

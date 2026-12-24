@@ -84,11 +84,21 @@ impl ProcessManager {
         // Detener proceso activo anterior
         self.stop_active_process().await?;
 
+        let mut used_emulator = false;
         let mut cmd = match engine {
             "2000-2003" => {
-                if let Some(easyrpg) = Self::find_in_path("easyrpg-player") {
-                    let mut c = Command::new(easyrpg);
+                if let Some(easyrpg) = Self::find_easyrpg() {
+                    let mut c = Command::new(&easyrpg);
                     c.arg(game_dir);
+                    // El AppImage se ejecuta sin FUSE: se extrae solo al arrancar
+                    if easyrpg
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase().ends_with(".appimage"))
+                        .unwrap_or(false)
+                    {
+                        c.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+                    }
+                    used_emulator = true;
                     c
                 } else {
                     // Respaldo: ejecutar RPG_RT.exe con Wine
@@ -108,41 +118,83 @@ impl ProcessManager {
                 Self::wine_command(&wine, &exe, game_dir)
             }
             "VXAce" | "VX" | "XP" => {
-                // Preferir mkxp-z; si no está, usar Wine con el .exe del juego
-                match self.find_mkxpz() {
-                    Ok(mkxpz) => {
-                        let mut c = Command::new(mkxpz);
-                        c.current_dir(game_dir);
-                        c.env("SRCDIR", game_dir);
-                        if !rtp_paths.is_empty() && !game_dir.join("mkxp.json").exists() {
-                            if let Some(root) = wrapper_root {
-                                if let Some(dir) = crate::engine::rtp::write_mkxp_wrapper(
-                                    root,
-                                    game_name,
-                                    game_dir,
-                                    rtp_paths,
-                                ) {
-                                    c.current_dir(dir);
-                                }
+                // Muchos juegos usan scripts con funciones de Windows que mkxp-z
+                // no emula (Win32API, etc.). Si Wine está instalado y existe
+                // Game.exe, es la opción más fiable; si no, mkxp-z nativo.
+                let wine_launch = if Self::find_wine().is_some() && !game_dir.join("mkxp.json").exists() {
+                    self.wine_for_exe(game_dir, &["Game.exe"], &format!("RPG Maker {}", engine)).ok()
+                } else {
+                    None
+                };
+
+                if let Some(c) = wine_launch {
+                    log::info!("Lanzando '{}' con Wine (juego RPG Maker para Windows)", game_name);
+                    c
+                } else {
+                    let mkxpz = self.find_mkxpz()?;
+                    used_emulator = true;
+                    let mut c = Command::new(mkxpz);
+                    c.current_dir(game_dir);
+                    c.env("SRCDIR", game_dir);
+                    // En sesiones Wayland/XWayland SDL puede elegir Wayland y
+                    // fallar al crear la ventana (EGL); forzar X11 si hay DISPLAY.
+                    if std::env::var_os("DISPLAY").is_some() {
+                        c.env("SDL_VIDEODRIVER", "x11");
+                    }
+                    if !rtp_paths.is_empty() && !game_dir.join("mkxp.json").exists() {
+                        if let Some(root) = wrapper_root {
+                            if let Some(dir) = crate::engine::rtp::write_mkxp_wrapper(
+                                root,
+                                game_name,
+                                game_dir,
+                                rtp_paths,
+                            ) {
+                                c.current_dir(dir);
                             }
                         }
-                        c
                     }
-                    Err(_) => self.wine_for_exe(
-                        game_dir,
-                        &["Game.exe"],
-                        &format!("RPG Maker {}", engine),
-                    )?,
+                    c
                 }
             }
             _ => return Err(AppError::UnsupportedEngine(engine.to_string())),
         };
 
-        let child = cmd
+        let mut child = cmd
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| AppError::ProcessError(format!("No se pudo lanzar juego: {}", e)))?;
+
+        // Si mkxp-z o EasyRPG terminan solos al arrancar (por ejemplo,
+        // un juego usa funciones de Windows que no emulan), reintentar con Wine.
+        if used_emulator {
+            tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+            let exited = matches!(child.try_wait(), Ok(Some(_)));
+            if exited {
+                log::warn!(
+                    "El runtime nativo terminó al arrancar '{}'; probando con Wine",
+                    game_name
+                );
+                let preferred: &[&str] = if engine == "2000-2003" {
+                    &["RPG_RT.exe"]
+                } else {
+                    &["Game.exe"]
+                };
+                match self.wine_for_exe(game_dir, preferred, &format!("RPG Maker {}", engine)) {
+                    Ok(mut wcmd) => {
+                        child = wcmd
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .map_err(|e| {
+                                AppError::ProcessError(format!("No se pudo lanzar con Wine: {}", e))
+                            })?;
+                        log::info!("Juego relaunchado con Wine: {}", game_name);
+                    }
+                    Err(e) => log::warn!("No se pudo usar Wine como respaldo: {}", e),
+                }
+            }
+        }
 
         // Guardar información del proceso activo
         let mut active = self.active_process.lock().await;
@@ -210,23 +262,19 @@ impl ProcessManager {
         }
     }
 
-    /// Busca un ejecutable en PATH
-    fn find_in_path(name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|p| p.is_file())
+    /// Carpeta de runtimes del lanzador (mkxp-z / EasyRPG descargados)
+    fn runtimes_dir() -> PathBuf {
+        crate::core::config::ConfigManager::data_dir().join("runtimes")
     }
 
     /// Busca Wine en PATH y rutas habituales
     fn find_wine() -> Option<PathBuf> {
-        if let Some(p) = Self::find_in_path("wine") {
-            return Some(p);
-        }
-        ["/usr/bin/wine", "/usr/local/bin/wine", "/usr/games/wine"]
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_file())
+        crate::engine::runtime::wine_path()
+    }
+
+    /// Busca EasyRPG Player (sistema o AppImage descargado)
+    fn find_easyrpg() -> Option<PathBuf> {
+        crate::engine::runtime::easyrpg_path(&Self::runtimes_dir())
     }
 
     /// Busca el .exe principal del juego. Prefiere los nombres indicados.
@@ -362,48 +410,11 @@ impl ProcessManager {
     #[cfg(not(unix))]
     fn ensure_executable(_path: &Path) {}
 
-    /// Busca el runtime mkxp-z
+    /// Busca el runtime mkxp-z (descargado, del proyecto o del sistema)
     fn find_mkxpz(&self) -> AppResult<PathBuf> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-
-        // `runtimes/` junto al binario o en sus carpetas superiores
-        if let Ok(exe) = std::env::current_exe() {
-            let mut dir = exe.parent();
-            for _ in 0..4 {
-                if let Some(d) = dir {
-                    candidates.push(d.join("runtimes").join("mkxp-z"));
-                    dir = d.parent();
-                }
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("runtimes").join("mkxp-z"));
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(
-                PathBuf::from(home)
-                    .join(".local/share/rpgmaker-launcher/runtimes/mkxp-z"),
-            );
-        }
-        for p in ["/usr/bin/mkxp-z", "/usr/local/bin/mkxp-z", "/usr/games/mkxp-z"] {
-            candidates.push(PathBuf::from(p));
-        }
-        if let Some(p) = Self::find_in_path("mkxp-z") {
-            candidates.push(p);
-        }
-        if let Some(p) = Self::find_in_path("mkxp-z.x86_64") {
-            candidates.push(p);
-        }
-
-        for candidate in candidates {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-
-        Err(AppError::LauncherError(
-            "Runtime mkxp-z no encontrado".into(),
-        ))
+        crate::engine::runtime::mkxpz_path(&Self::runtimes_dir()).ok_or_else(|| {
+            AppError::LauncherError("Runtime mkxp-z no encontrado".into())
+        })
     }
 
     /// Calcula el tiempo de juego total para un juego

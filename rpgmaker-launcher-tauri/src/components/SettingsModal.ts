@@ -76,6 +76,17 @@ export class SettingsModal {
             </button>
           </div>
           <p class="text-[10px] text-text-muted mt-1.5 leading-snug">${t('settingsRtpHint')}</p>
+
+          <!-- Runtimes bar -->
+          <div class="flex items-center gap-2 mt-2 p-2 rounded-lg bg-surface border border-border">
+            <span class="text-[11px] font-bold text-text-faint uppercase shrink-0">${t('settingsRuntimes')}</span>
+            <div id="runtime-status" class="flex-1 min-w-0 text-[11px] text-text-muted font-mono truncate">...</div>
+            <button id="btn-install-runtimes" class="flex items-center gap-1 px-2.5 py-1 rounded bg-surface-container hover:bg-surface-container-high text-label-md font-semibold border border-border text-on-surface transition-colors shrink-0 disabled:opacity-50">
+              <span class="material-symbols-outlined text-[16px] text-primary">download</span>
+              <span>${t('btnInstallRuntimes')}</span>
+            </button>
+          </div>
+          <p class="text-[10px] text-text-muted mt-1.5 leading-snug">${t('settingsRuntimesHint')}</p>
         </div>
 
         <!-- Footer Actions -->
@@ -157,8 +168,41 @@ export class SettingsModal {
       }
     });
 
+    this.modalEl.querySelector('#btn-install-runtimes')?.addEventListener('click', async () => {
+      const btn = this.modalEl?.querySelector('#btn-install-runtimes') as HTMLButtonElement | null;
+      const label = btn?.querySelector('span:last-child') as HTMLElement | null;
+      if (btn) btn.disabled = true;
+      if (label) label.textContent = t('runtimesDownloading');
+      try {
+        const res = await api.ensureRuntimes();
+        const msg = res.messages.join(' · ');
+        toasts.show(msg || t('btnInstallRuntimes'), res.mkxpz || res.easyrpg ? 'success' : 'warning', 5000);
+      } catch (err: any) {
+        toasts.show(`Runtimes: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+        if (label) label.textContent = t('btnInstallRuntimes');
+        await this.loadRuntimeStatus();
+      }
+    });
+
     await this.loadData();
     this.updateFolderUi();
+    await this.loadRuntimeStatus();
+  }
+
+  private async loadRuntimeStatus(): Promise<void> {
+    if (!this.modalEl) return;
+    const el = this.modalEl.querySelector('#runtime-status') as HTMLElement | null;
+    if (!el) return;
+    try {
+      const st = await api.getRuntimes();
+      const mark = (ok: boolean) => (ok ? '✓' : '✗');
+      el.textContent = `${t('runtimeMkxpz')} ${mark(st.mkxpz)} · ${t('runtimeEasyrpg')} ${mark(st.easyrpg)} · ${t('runtimeWine')} ${mark(st.wine)}`;
+      el.title = st.dir;
+    } catch (_) {
+      el.textContent = '—';
+    }
   }
 
   private updateFolderUi(): void {

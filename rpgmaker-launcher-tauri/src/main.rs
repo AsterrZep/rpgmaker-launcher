@@ -170,6 +170,9 @@ fn main() {
             commands::get_cover_image,
             // Comandos de RTP
             commands::check_rtp,
+            // Comandos de runtimes (mkxp-z / EasyRPG)
+            commands::get_runtimes,
+            commands::ensure_runtimes,
             // Comandos de reescaneo
             commands::rescan_games,
             commands::install_zips,

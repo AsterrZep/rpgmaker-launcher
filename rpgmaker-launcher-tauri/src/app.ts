@@ -159,6 +159,11 @@ export class App {
       onSyncComplete: (data) => {
         toasts.show(`Sincronización de ${data.game} completada`, 'success');
       },
+      onRuntimeProgress: (data) => {
+        if (data?.message) {
+          toasts.show(String(data.message), 'info', 3000);
+        }
+      },
       onGameLaunched: (data) => {
         // Juegos nativos (Ren'Py/XP/VX/mkxp-z/EasyRPG): sin servidor HTTP.
         // Confirmamos al instante que el proceso arrancó mientras la
@@ -171,6 +176,19 @@ export class App {
     // 6. Load Initial Data
     await this.loadStatus();
     await this.loadGames();
+
+    // 6b. Descargar en segundo plano los runtimes que falten (mkxp-z / EasyRPG)
+    api.getRuntimes()
+      .then((st) => {
+        if (!st.mkxpz || !st.easyrpg) {
+          return api.ensureRuntimes().then((res) => {
+            if (res.messages.length > 0) {
+              toasts.show(`Runtimes: ${res.messages.join(' · ')}`, res.mkxpz || res.easyrpg ? 'success' : 'warning', 5000);
+            }
+          });
+        }
+      })
+      .catch(() => {});
 
     // 7. Check for updates in the background (non-blocking)
     api.checkUpdate()

@@ -78,142 +78,30 @@ fi
 
 # ------------------------------------------------------------------ mkxp-z
 if [ -x "$RUNTIMES/mkxp-z" ]; then
-  c_ok "mkxp-z already built at $RUNTIMES/mkxp-z." \
-       "mkxp-z ya compilado en $RUNTIMES/mkxp-z."
+  c_ok "mkxp-z already installed at $RUNTIMES/mkxp-z." \
+       "mkxp-z ya está instalado en $RUNTIMES/mkxp-z."
 else
-  c_log "Building mkxp-z (XP/VX/VX Ace). This can take several minutes..." \
-        "Compilando mkxp-z (XP/VX/VX Ace). Esto puede tardar varios minutos..."
-  [ "$(uname -m)" = "x86_64" ] || c_warn "mkxp-z has only been tested on x86_64." \
-                                         "mkxp-z solo se ha probado en x86_64."
-
-  mkdir -p "$WORKDIR" "$RUNTIMES"
-  cd "$WORKDIR"
-
-  # --- SDL_sound (mkxp-z compatible fork, shared library)
-  if [ ! -d SDL_sound/.git ]; then
-    git clone --quiet https://github.com/icculus/SDL_sound.git SDL_sound
+  c_log "Downloading mkxp-z (XP/VX/VX Ace)..." \
+        "Descargando mkxp-z (XP/VX/VX Ace)..."
+  [ "$(uname -m)" = "x86_64" ] || c_warn "Prebuilt mkxp-z is for x86_64." \
+                                   "El binario precompilado de mkxp-z es para x86_64."
+  mkdir -p "$WORKDIR/mkxp" "$RUNTIMES"
+  MKXPZ_URL="https://nightly.link/mkxp-z/mkxp-z/actions/runs/44971132051/mkxp-z.linux.ubuntu.xenial.x86_64.dev-a8f9d9e.zip"
+  if wget -q -O "$WORKDIR/mkxp/mkxp-z.zip" "$MKXPZ_URL" \
+     && unzip -o -q "$WORKDIR/mkxp/mkxp-z.zip" -d "$WORKDIR/mkxp"; then
+    MKXPZ_BIN="$(find "$WORKDIR/mkxp" -maxdepth 1 -type f -name 'mkxp-z*' | head -1)"
+    if [ -n "$MKXPZ_BIN" ]; then
+      install -m755 "$MKXPZ_BIN" "$RUNTIMES/mkxp-z"
+      c_ok "mkxp-z installed at $RUNTIMES/mkxp-z." \
+           "mkxp-z instalado en $RUNTIMES/mkxp-z."
+    else
+      c_warn "mkxp-z binary not found in the download." \
+             "No se encontró el binario mkxp-z en la descarga."
+    fi
+  else
+    c_warn "Could not download mkxp-z. The launcher retries on first use." \
+           "No se pudo descargar mkxp-z. El lanzador lo reintenta al primer uso."
   fi
-  cd SDL_sound
-  cmake -S . -B build -DSDLSOUND_BUILD_SHARED=TRUE -DSDLSOUND_BUILD_STATIC=FALSE >/dev/null
-  cmake --build build -j"$JOBS" >/dev/null
-  $SUDO cmake --install build >/dev/null
-  cd "$WORKDIR"
-  c_ok "SDL_sound built." \
-       "SDL_sound construido."
-
-  # --- SDL2_ttf (mkxp-z fork)
-  if [ ! -d sdl2_ttf/.git ]; then
-    git clone --quiet -b mkxp-z https://github.com/mkxp-z/sdl_ttf.git sdl2_ttf
-  fi
-  cd sdl2_ttf
-  cmake -S . -B build >/dev/null
-  cmake --build build -j"$JOBS" >/dev/null
-  $SUDO cmake --install build >/dev/null
-  # the fork header must be used instead of the system one
-  if [ -f SDL_ttf.h ]; then
-    $SUDO cp -f SDL_ttf.h /usr/include/SDL2/SDL_ttf.h
-  fi
-  cd "$WORKDIR"
-  c_ok "SDL2_ttf (mkxp-z fork) built." \
-       "SDL2_ttf (fork mkxp-z) construido."
-
-  # --- libiconv/libcharset: glibc provides them inside libc.so.6
-  if [ ! -e /usr/local/lib/libiconv.so ]; then
-    $SUDO ln -sf /lib/x86_64-linux-gnu/libc.so.6 /usr/local/lib/libiconv.so
-    $SUDO ln -sf /lib/x86_64-linux-gnu/libc.so.6 /usr/local/lib/libcharset.so
-    c_ok "libiconv/libcharset symlinks created." \
-         "Symlinks de libiconv/libcharset creados."
-  fi
-
-  # --- pkg-config override of Theora (adds -ltheoradec -ltheoraenc)
-  mkdir -p /usr/local/lib/pkgconfig
-  if ! grep -q "theoradec" /usr/local/lib/pkgconfig/theora.pc 2>/dev/null; then
-    $SUDO tee /usr/local/lib/pkgconfig/theora.pc >/dev/null <<'EOF'
-prefix=/usr
-exec_prefix=${prefix}
-libdir=/usr/lib/x86_64-linux-gnu
-includedir=${prefix}/include
-
-Name: theora
-Description: Theora video codec
-Version: 1.1.1
-Libs: -L${libdir} -ltheora -ltheoradec -ltheoraenc
-Cflags: -I${includedir}
-EOF
-    c_ok "Theora pkg-config override installed." \
-         "Override pkg-config de Theora instalado."
-  fi
-
-  # --- Debian's libphysfs.a may arrive without a symbol index
-  if [ -f /usr/lib/x86_64-linux-gnu/libphysfs.a ]; then
-    $SUDO ranlib /usr/lib/x86_64-linux-gnu/libphysfs.a
-  fi
-
-  # --- mkxp-z
-  if [ ! -d mkxp-z/.git ]; then
-    git clone --quiet https://github.com/mkxp-z/mkxp-z.git mkxp-z
-  fi
-  # Parche: no vaciar el $LOAD_PATH de Ruby (sin esto falla require 'zlib'
-  # con el Ruby del sistema; el zlib.so vive en /usr/lib/<multiarch>/ruby).
-  if ! grep -q "defaultLpaths" mkxp-z/binding/binding-mri.cpp; then
-    python3 - mkxp-z/binding/binding-mri.cpp <<'PYEOF'
-import sys
-p = sys.argv[1]
-src = open(p).read()
-old = "    rb_ary_clear(lpaths);"
-new = """    /* Snapshot the default (system) load paths before clearing: distro
-     * rubies keep extensions like zlib.so in multiarch dirs that must
-     * stay reachable. */
-    VALUE defaultLpaths = rb_ary_dup(lpaths);
-    rb_ary_clear(lpaths);"""
-assert old in src, "ancla del parche no encontrada"
-src = src.replace(old, new, 1)
-old2 = """#ifndef WORKDIR_CURRENT
-    else {
-        rb_ary_push(lpaths, rb_utf8_str_new_cstr(mkxp_fs::getCurrentDirectory().c_str()));
-    }
-#endif"""
-new2 = old2 + """
-
-    /* Restore the default system paths (lowest priority). */
-    rb_ary_concat(lpaths, defaultLpaths);"""
-assert old2 in src, "ancla 2 del parche no encontrada"
-src = src.replace(old2, new2, 1)
-open(p, "w").write(src)
-print("parche loadpath aplicado")
-PYEOF
-  fi
-  # Parche 2: coerción de booleanos estilo RGSS oficial (RTEST). La
-  # comprobación estricta rompe scripts habituales (MOG_Anti_Lag, etc.)
-  # al asignar valores no-bool a propiedades como visible=.
-  if ! grep -q "RGSS-compatible" mkxp-z/binding/binding-util.h; then
-    python3 - mkxp-z/binding/binding-util.h <<'PYEOF'
-import sys
-p = sys.argv[1]
-src = open(p).read()
-old = """        default:
-            throw Exception(Exception::TypeError, "Argument %d: Expected bool", argPos);"""
-new = """        default:
-            /* Official RGSS coerced any value via RTEST; strict type
-             * checking breaks common scripts (MOG_Anti_Lag etc.). */
-            *out = RTEST(arg);
-            break;"""
-assert old in src, "ancla del parche bool no encontrada"
-src = src.replace(old, new, 1)
-open(p, "w").write(src)
-print("parche bool RGSS aplicado")
-PYEOF
-  fi
-  cd mkxp-z
-  MRI_VER="$(ruby -e 'print RUBY_VERSION' | cut -d. -f1-2)"
-  c_log "Detected MRI ${MRI_VER} (uses the matching mruby version)." \
-        "Detectada MRI ${MRI_VER} (usa la versión de mruby correspondiente)."
-  meson setup build -Dmri_version="$MRI_VER" -Dstatic_executable=false -Dworkdir_current=true >/dev/null
-  ninja -C build >/dev/null
-  cp build/mkxp-z.x86_64 "$RUNTIMES/mkxp-z"
-  cd "$BASEDIR"
-  c_ok "mkxp-z compiled and copied to $RUNTIMES/mkxp-z." \
-       "mkxp-z compilado y copiado a $RUNTIMES/mkxp-z."
 fi
 
 # ------------------------------------------------------ acceso directo de la app

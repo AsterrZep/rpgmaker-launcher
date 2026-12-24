@@ -180,6 +180,22 @@ pub async fn launch_game(
         // Detener cualquier servidor web previo
         state.stop_server().await;
 
+        // Si falta el runtime nativo (mkxp-z o EasyRPG), descargarlo ahora
+        if matches!(engine.as_str(), "XP" | "VX" | "VXAce" | "2000-2003") {
+            let runtimes_dir = state.data_dir.join("runtimes");
+            match crate::engine::runtime::ensure_for_engine(&runtimes_dir, &engine).await {
+                Ok(Some(msg)) => {
+                    log::info!("Runtimes: {}", msg);
+                    let _ = app.emit(
+                        "runtime_progress",
+                        serde_json::json!({ "done": true, "message": msg }),
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("No se pudo preparar el runtime para '{}': {}", engine, e),
+            }
+        }
+
         // Buscar RTP para mkxp-z (XP/VX/VX Ace) y preparar el wrapper si hace falta
         let cfg = state.config.get().await;
         let rtp_paths: Vec<String> = if matches!(engine.as_str(), "XP" | "VX" | "VXAce") {

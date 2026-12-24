@@ -59,6 +59,13 @@ export const translations = {
     settingsRtpFolder: "Carpeta RTP:",
     settingsRtpPlaceholder: "Opcional: carpeta con Standard, RPGVX o RPGVXAce",
     settingsRtpHint: "Los RTP son recursos compartidos de XP/VX/VX Ace. También puedes copiarlos en la carpeta rtp del lanzador.",
+    settingsRuntimes: "Runtimes:",
+    settingsRuntimesHint: "mkxp-z abre juegos de XP/VX/VX Ace y EasyRPG Player los de 2000/2003. Se descargan solos la primera vez; también puedes descargarlos aquí.",
+    btnInstallRuntimes: "Descargar runtimes",
+    runtimesDownloading: "Descargando...",
+    runtimeMkxpz: "mkxp-z",
+    runtimeEasyrpg: "EasyRPG",
+    runtimeWine: "Wine",
 
     // RTP notice & guide
     rtpMissingTitle: "Faltan recursos RTP",
@@ -227,6 +234,13 @@ export const translations = {
     settingsRtpFolder: "RTP folder:",
     settingsRtpPlaceholder: "Optional: folder with Standard, RPGVX or RPGVXAce",
     settingsRtpHint: "RTPs are shared XP/VX/VX Ace resources. You can also copy them into the launcher's rtp folder.",
+    settingsRuntimes: "Runtimes:",
+    settingsRuntimesHint: "mkxp-z opens XP/VX/VX Ace games and EasyRPG Player opens 2000/2003 games. They download automatically on first use; you can also download them here.",
+    btnInstallRuntimes: "Download runtimes",
+    runtimesDownloading: "Downloading...",
+    runtimeMkxpz: "mkxp-z",
+    runtimeEasyrpg: "EasyRPG",
+    runtimeWine: "Wine",
 
     // RTP notice & guide
     rtpMissingTitle: "Missing RTP resources",
