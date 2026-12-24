@@ -1,6 +1,6 @@
 [package]
 name = "rpgmaker-launcher-tauri"
-version = "0.9.3-beta"
+version = "0.10.0"
 edition = "2021"
 build = "build.rs"
 description = "Lanzador de juegos RPG Maker y Ren'Py para Linux"

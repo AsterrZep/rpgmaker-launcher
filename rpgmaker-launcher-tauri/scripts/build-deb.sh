@@ -20,7 +20,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SKIP_BUILD=false
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$PROJECT_DIR/Cargo.toml" | head -1)"
-VERSION="${VERSION:-0.9.3-beta}"
+VERSION="${VERSION:-0.10.0}"
 PKG_NAME="rpgmaker-launcher"
 
 # Parsear argumentos
