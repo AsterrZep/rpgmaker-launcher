@@ -44,15 +44,20 @@ jobs:
         working-directory: rpgmaker-launcher-tauri
         run: npm ci
 
-      - name: Compilar y publicar .deb (Tauri)
-        uses: tauri-apps/tauri-action@v0
+      # Compilar con npm directamente: tauri-action detecta pnpm-lock.yaml
+      # y llama a pnpm, que no está instalado en el runner.
+      - name: Compilar .deb (Tauri)
+        working-directory: rpgmaker-launcher-tauri
+        run: npm run tauri -- build --bundles deb
+
+      - name: Publicar .deb en la release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: rpgmaker-launcher-tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "RPG Maker Launcher ${{ github.ref_name }}"
-          releaseBody: "Lanzador de juegos RPG Maker y Ren'Py para Linux. Paquete: .deb (Ubuntu/Debian)."
-          releaseDraft: false
-          prerelease: false
-          args: --bundles deb
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DEB=$(ls rpgmaker-launcher-tauri/target/release/bundle/deb/*.deb | head -1)
+          echo "Paquete: $DEB"
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+                 --title "RPG Maker Launcher $GITHUB_REF_NAME" \
+                 --notes "Lanzador de juegos RPG Maker y Ren'Py para Linux. Paquete: .deb (Ubuntu/Debian)."
+          gh release upload "$GITHUB_REF_NAME" "$DEB" -R "$GITHUB_REPOSITORY" --clobber
